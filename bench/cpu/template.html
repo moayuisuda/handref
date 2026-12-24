@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HandRef · CPU cloth benchmark</title>
+<style>
+*{box-sizing:border-box}body{margin:10vh auto;padding:0 20px;max-width:620px;font:15px/1.65 system-ui,sans-serif;color:#171717}
+header{font-weight:650}h1{font-size:clamp(24px,5vw,32px);margin:1em 0 0;letter-spacing:-.03em}
+p,small{color:#666}button{padding:10px 20px;background:#181818;color:white;border:none;border-radius:8px;font:inherit;cursor:pointer}
+button:disabled{opacity:.55}table{width:100%;margin:26px 0 12px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:12px 0;border-bottom:1px solid #eee}th{font-weight:500;font-size:13px;color:#666}
+td:first-child,th:first-child{text-align:left}#status{display:block;margin-top:12px}
+</style>
+<header>HandRef</header>
+<h1>Pleated skirt · Side sit</h1>
+<p>Replay three snapshots on the CPU and compare vertex positions with recorded WebGPU results. This page runs offline.</p>
+<button id="start">Run benchmark</button>
+<small id="status" role="status"></small>
+<table><thead><tr><th>Snapshot</th><th>Median</th><th>Layer separation</th><th>P95</th></tr></thead>
+<tbody>
+<tr><td>Start</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>Midpoint</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>Seated</td><td>—</td><td>—</td><td>—</td></tr>
+</tbody></table>
+<small>Times in milliseconds include stretch, bending, and layer contact. Collision search, body constraints, and rendering are excluded. These timings cannot predict frame rate.</small>
+<script type="text/plain" id="worker">
+/* REPLAY */
+self.onmessage = async ({ data }) => {
+  try {
+    await offline(data, result => self.postMessage(result));
+    self.postMessage({ done: true });
+  } catch (error) {
+    self.postMessage({ error: String(error) });
+  }
+};
+</script>
+<script>
+const button = document.querySelector('#start'), message = document.querySelector('#status');
+const rows = document.querySelector('tbody').rows;
+button.onclick = () => {
+  const url = URL.createObjectURL(new Blob([document.querySelector('#worker').textContent], { type: 'text/javascript' }));
+  const worker = new Worker(url, { type: 'module' });
+  let i = 0, max = 0;
+  button.disabled = true;
+  for (const cell of document.querySelectorAll('tbody td:not(:first-child)')) cell.textContent = '—';
+  message.textContent = 'Running. Keep this tab in the foreground.';
+  const finish = text => {
+    worker.terminate();
+    URL.revokeObjectURL(url);
+    message.textContent = text;
+    button.disabled = false;
+    button.textContent = 'Run again';
+  };
+  worker.onerror = event => finish(event.message || 'The benchmark could not run in this browser.');
+  worker.onmessage = ({ data }) => {
+    if (data.error) return finish(data.error);
+    if (data.done) return finish('Position check passed. Maximum component error was ' + (max * 1000).toFixed(4) + ' mm.');
+    max = Math.max(max, data.delta);
+    const cells = rows[i++].cells;
+    [data.elapsed[0], data.pushing[0], data.elapsed[1]].forEach((v, j) => cells[j+1].textContent = v.toFixed(1));
+  };
+  worker.postMessage(/* SAMPLES */);
+};
+</script>
+</html>

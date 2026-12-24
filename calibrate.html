@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>HandRef · Landmark calibration</title>
+    <link rel="stylesheet" href="/bench/tools.css" />
+  </head>
+  <body>
+    <p>Measure landmark offsets and depth scale from rendered poses. Compare the results with <code>src/tracking/landmarks.ts</code> and <code>src/tracking/geometry.ts</code>.</p>
+    <pre id="out">Running…</pre>
+    <!-- 页面加载完成后再开始（标定耗时十余秒，不阻塞页面的 load 事件） -->
+    <script type="module">
+      addEventListener('load', () => import('/bench/landmarkCalibration.ts'));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,382 @@
+// 自碰撞：每子步把近于 distance 的两层布推开，并保证布面不互相穿过。
+// 各接触并行计算，推开的位移先用定点整数累加到各顶点（原子加，与先后无关，结果可重复），再取平均、一起移动
+
+// 按布点数直接派发，避免每轮接触求解都要间接派发。接触数可能远多于布点数，
+// 每个线程以整个网格的线程数为步长遍历，覆盖所有已登记的接触与穿插。
+const GROUP_SIZE = 64u;
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> x: array<vec4f>;
+@group(0) @binding(2) var<storage, read> previous: array<vec4f>;
+/** 人台每子步带着各点走的位移 */
+@group(0) @binding(3) var<storage, read> carried: array<vec4f>;
+/** xyz 为各点被带着走的位移。w 在 applyTogether 中清零，推开时标记上一轮没有移动的顶点。 */
+@group(0) @binding(14) var<storage, read_write> led: array<vec4f>;
+@group(0) @binding(4) var<storage, read> contacts: array<vec4u>;
+@group(0) @binding(5) var<storage, read> counts: vec2u;
+/** 各顶点累加的位移（定点）与推它的接触个数 */
+@group(0) @binding(6) var<storage, read_write> sum: array<atomic<i32>>;
+/** 各顶点这一子步相对 led 最多移动多远（定点） */
+@group(0) @binding(7) var<storage, read_write> bound: array<atomic<u32>>;
+/** 这一子步推开过的接触的权重，没有推开的全为 0 */
+@group(0) @binding(8) var<storage, read_write> touching: array<vec4f>;
+@group(0) @binding(9) var<storage, read_write> velocity: array<vec4f>;
+@group(0) @binding(10) var<storage, read> crossings: array<vec2u>;
+@group(0) @binding(11) var<storage, read> edges: array<vec2u>;
+@group(0) @binding(12) var<storage, read> faces: array<vec4u>;
+/** 各条边两侧三角形的对角顶点，布的边缘只有一侧，另一个为 NONE */
+@group(0) @binding(13) var<storage, read> opposite: array<vec2u>;
+/** 上次查找接触时各点的位置 */
+@group(0) @binding(15) var<storage, read> searched: array<vec4f>;
+@group(0) @binding(16) var<storage, read> moves: array<Move>;
+/** 这是第几个子步（从 1 开始） */
+@group(0) @binding(17) var<uniform> substep: vec4u;
+@group(0) @binding(18) var<storage, read> restPosition: array<vec4f>;
+/** 子步开始时的间距、接触法线和有符号距离，迭代时只读。 */
+@group(0) @binding(19) var<storage, read_write> separationAtStart: array<f32>;
+@group(0) @binding(20) var<storage, read_write> gapAtStart: array<vec4f>;
+
+/** 定点的单位：位置 10 纳米，速度 10 微米每秒 */
+const FIXED = 1e8;
+const FIXED_SPEED = 1e5;
+const FREE = 0xffffffffu;
+const NONE = 0xffffffffu;
+/** 一对接触的间隙最多用掉这一比例，两侧各占一半：都按上限相向而行也碰不到 */
+const SHARE = 0.9;
+/** 一对接触两侧被带着走的位移，相差最多用掉间隙的这一比例，见 followTogether */
+const DRIFT = 0.2;
+/** 边与三角形平面夹角正弦的下限，见 untangle */
+const GRAZING = 0.2;
+
+fn accumulate(v: u32, by: vec3f, unit: f32) {
+  let q = vec3i(round(by * unit));
+  atomicAdd(&sum[v * 4u], q.x);
+  atomicAdd(&sum[v * 4u + 1u], q.y);
+  atomicAdd(&sum[v * 4u + 2u], q.z);
+  atomicAdd(&sum[v * 4u + 3u], 1);
+}
+
+/** 取出累加的平均位移，清零 */
+fn collect(v: u32, unit: f32) -> vec3f {
+  if (atomicLoad(&sum[v * 4u + 3u]) == 0) { return vec3f(0.0); }
+  let q = vec3i(atomicExchange(&sum[v * 4u], 0), atomicExchange(&sum[v * 4u + 1u], 0), atomicExchange(&sum[v * 4u + 2u], 0));
+  let n = atomicExchange(&sum[v * 4u + 3u], 0);
+  return vec3f(q) / (unit * f32(max(n, 1)));
+}
+
+fn measure(edgeEdge: bool, a: vec3f, b: vec3f, c: vec3f, d: vec3f, inside: bool) -> Gap {
+  if (edgeEdge) { return edgeGap(a, b, c, d, inside); }
+  return faceGap(a, b, c, d, inside);
+}
+
+struct Contact {
+  v: vec4u,
+  edgeEdge: bool,
+}
+
+fn contactAt(c: u32) -> Contact { return Contact(vec4u(contacts[c].x & ~EDGE_EDGE, contacts[c].yzw), (contacts[c].x & EDGE_EDGE) != 0u); }
+
+// 一帧开头各点被带着走的位移（led）就是锚点的位移，各子步接着调整。肘窝、腋下夹着的布两边锚点走得不一样，位移差大过间隙时，
+// 光是跟着锚点走就会互相穿过，所以让它们的位移向共同的位移靠拢、一起走，两侧才有余地推开
+@compute @workgroup_size(GROUP_SIZE)
+fn followAnchors(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < params.vertexCount) { led[id.x] = carried[id.x]; }
+}
+
+@compute @workgroup_size(GROUP_SIZE)
+fn measureStart(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) { measureContact(c); }
+}
+
+fn measureContact(c: u32) {
+  let contact = contactAt(c);
+  let v = contact.v;
+  let a = previous[v.x].xyz;
+  let b = previous[v.y].xyz;
+  let p = previous[v.z].xyz;
+  let q = previous[v.w].xyz;
+  separationAtStart[c] = separation(contact.edgeEdge, a, b, p, q);
+  let g = measure(contact.edgeEdge, a, b, p, q, false);
+  gapAtStart[c] = vec4f(g.normal, g.distance);
+}
+
+@compute @workgroup_size(GROUP_SIZE)
+fn followTogether(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) { followContact(c); }
+}
+
+fn followContact(c: u32) {
+  let contact = contactAt(c);
+  let v = contact.v;
+  let apart = spread(contact.edgeEdge, led[v.x].xyz, led[v.y].xyz, led[v.z].xyz, led[v.w].xyz);
+  let room = separationAtStart[c] * DRIFT;
+  if (apart <= room) { return; }
+  // 固定点只能在锚点上，有固定点时都跟着它走
+  var pinned: vec4f;
+  for (var k = 0u; k < 4u; k++) { pinned[k] = select(0.0, 1.0, previous[v[k]].w == 0.0); }
+  let fixed = dot(pinned, vec4f(1.0));
+  let share = select(vec4f(0.25), pinned / max(fixed, 1.0), fixed > 0.0);
+  let together = led[v.x].xyz * share.x + led[v.y].xyz * share.y + led[v.z].xyz * share.z + led[v.w].xyz * share.w;
+  for (var k = 0u; k < 4u; k++) { if (pinned[k] == 0.0) { accumulate(v[k], (together - led[v[k]].xyz) * (1.0 - room / apart), FIXED); } }
+}
+
+// 布层共同位移与分离位移必须遵守同一个坐板接触面，否则自碰撞的行程限制会把布压回板内。
+fn boardCorrection(p: vec3f) -> vec3f {
+  if (params.boardRound > 0.0) {
+    let top = mix(params.stoolFrom, params.stoolTo, f32(substep.x) / params.substeps);
+    if (top > params.floor && abs(p.y - top + params.boardY) < params.boardY + params.thickness) {
+      return onBoard(p, p, top, vec3f(0.0)) - p;
+    }
+  }
+  return vec3f(0.0);
+}
+
+@compute @workgroup_size(GROUP_SIZE)
+fn applyTogether(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  var movement = led[i].xyz + collect(i, FIXED);
+  movement += boardCorrection(previous[i].xyz + movement);
+  // 多层一起下落时，上一层不能把已经着地的布继续带进地面。
+  led[i] = vec4f(movement.x, max(movement.y, params.floor - previous[i].y), movement.z, 0.0);
+}
+
+// 每子步一次：两侧各自相对 led 的移动不超过剩下的间隙的一半；led 之间的相对移动（人台带着两层布靠近）先扣掉
+@compute @workgroup_size(GROUP_SIZE)
+fn boundMoves(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) { boundContact(c); }
+}
+
+fn boundContact(c: u32) {
+  touching[c] = vec4f(0.0);
+  let contact = contactAt(c);
+  let v = contact.v;
+  let m0 = led[v.x].xyz;
+  let m1 = led[v.y].xyz;
+  let m2 = led[v.z].xyz;
+  let m3 = led[v.w].xyz;
+  let between = separationAtStart[c];
+  let drift = spread(contact.edgeEdge, m0, m1, m2, m3);
+  let room = u32(max(between - drift, 0.0) * SHARE * 0.5 * FIXED);
+  for (var k = 0u; k < 4u; k++) { atomicMin(&bound[v[k]], room); }
+}
+
+/** 一对接触两侧的位移最多相差多少 */
+fn spread(edgeEdge: bool, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> f32 {
+  let first = max(distance(a, c), distance(a, d));
+  return max(first, select(distance(a, b), max(distance(b, c), distance(b, d)), edgeEdge));
+}
+
+/** 一对接触相距多远（不分在哪一侧） */
+fn separation(edgeEdge: bool, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> f32 {
+  if (edgeEdge) { return segmentDistance(a, b, c, d); }
+  return triangleDistance(a, b, c, d);
+}
+
+// 腰头等固定缝边已把多层布压紧，不能把它们撑到自由布面的厚度。
+// 两侧的重心权重各自和为 1。可动权重合计不足 1，说明接触两侧都受固定点约束。
+fn contactSpacing(contact: Contact, inverseMass: vec4f, weight: vec4f) -> f32 {
+  let movable = dot(abs(weight), select(vec4f(0.0), vec4f(1.0), inverseMass > vec4f(0.0)));
+  if (movable >= 1.0) { return params.distance; }
+  let v = contact.v;
+  let rest = separation(contact.edgeEdge, restPosition[v.x].xyz, restPosition[v.y].xyz, restPosition[v.z].xyz, restPosition[v.w].xyz);
+  // 推开位移会除以可动权重。用平方过渡，让缝边额外撑开的位移也随权重趋零。
+  return mix(min(params.distance, rest), params.distance, movable * movable);
+}
+
+// 每子步几遍：各接触并行推开、取平均，一处牵连好几个接触时一遍推不到位
+@compute @workgroup_size(GROUP_SIZE)
+fn pushApart(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) { pushContact(c); }
+}
+
+fn pushContact(c: u32) {
+  let contact = contactAt(c);
+  let v = contact.v;
+  let w = vec4f(x[v.x].w, x[v.y].w, x[v.z].w, x[v.w].w);
+  // 四个顶点都没移动且这对接触在本子步从未受压，重复计算只会得到同一结果。
+  if (led[v.x].w + led[v.y].w + led[v.z].w + led[v.w].w == 4.0 && all(touching[c] == vec4f(0.0))) { return; }
+  var gap = measure(contact.edgeEdge, x[v.x].xyz, x[v.y].xyz, x[v.z].xyz, x[v.w].xyz, true);
+  if (!gap.valid) { return; }
+  let before = gapAtStart[c];
+  if (dot(before.xyz, before.xyz) == 0.0) { return; }
+  // 在哪一侧取自这一子步开始时。两条边转过平行的位置时叉积得到的法线会反向，所以按两次法线的夹角判断
+  if ((dot(gap.normal, before.xyz) < 0.0) != (before.w < 0.0)) {
+    gap.normal = -gap.normal;
+    gap.distance = -gap.distance;
+  }
+  let total = dot(w, gap.weight * gap.weight);
+  if (total == 0.0) { return; }
+  // 接触两侧各自的重心权重之和为 1。只有两侧都覆盖门襟时才允许压缩，缝边处连续过渡。
+  let rest = vec4f(restPosition[v.x].w, restPosition[v.y].w, restPosition[v.z].w, restPosition[v.w].w);
+  let mask = select(vec4f(0.0), vec4f(1.0), rest <= vec4f(0.0));
+  let overlap = max(dot(abs(gap.weight), mask) - 1.0, 0.0);
+  // 解开的纽扣跟随里襟，在扣面与外襟接触时额外留出扣脚和扣面的空间。
+  let button = dot(abs(gap.weight), max(-rest, vec4f(0.0)));
+  let spacing = contactSpacing(contact, w, gap.weight);
+  let free = mix(spacing, params.placketGap + button, overlap);
+  let limit = mix(spacing, params.compressedGap + button, overlap);
+  // 布层受压时有弹性，压实后阻止相穿。每个子步限制回弹距离，防止给布注入过多能量。
+  let recovery = abs(before.w) + params.recovery;
+  let elastic = (free - gap.distance) * total / (total + params.compression * overlap);
+  let depth = min(recovery - gap.distance, max(limit - gap.distance, elastic));
+  if (depth <= 0.0) { return; }
+  touching[c] = gap.weight;
+  for (var k = 0u; k < 4u; k++) { if (w[k] > 0.0) { accumulate(v[k], gap.normal * (w[k] * gap.weight[k] * depth / total), FIXED); } }
+}
+
+// 解开已经穿插的地方（Volino 2006「Resolving Surface Collisions through Intersection Contour Minimization」）：
+// 边 e 从三角形（法线 n）中穿过，交线从穿过的那一点沿边两侧的三角形伸出去，方向为 R；
+// 边相对三角形沿 Σ(R − 2 (e·R) / (e·n) n) 移动时，交线缩短得最快
+@compute @workgroup_size(GROUP_SIZE)
+fn untangle(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.y; c += groups.x * GROUP_SIZE) { untangleCrossing(c); }
+}
+
+fn untangleCrossing(c: u32) {
+  let pair = crossings[c];
+  let e = edges[pair.x];
+  let f = faces[pair.y];
+  let a = x[e.x];
+  let b = x[e.y];
+  let hit = pierce(a.xyz, b.xyz, x[f.x].xyz, x[f.y].xyz, x[f.z].xyz);
+  if (!hit.valid) { return; }
+  let n = hit.normal;
+  let along = normalize(b.xyz - a.xyz);
+  let en = dot(along, n);
+  let steep = select(en, select(GRAZING, -GRAZING, en < 0.0), abs(en) < GRAZING);
+  var g = vec3f(0.0);
+  for (var side = 0u; side < 2u; side++) {
+    let o = opposite[pair.x][side];
+    if (o == NONE) { continue; }
+    let m = cross(along, x[o].xyz - a.xyz);
+    var r = cross(m, n);
+    let l = length(r);
+    if (l < 1e-9) { continue; }
+    // 取朝这一侧三角形里面的方向
+    r *= select(1.0, -1.0, dot(r, cross(m, along)) < 0.0) / l;
+    g += r - n * (2.0 * dot(along, r) / steep);
+  }
+  let l = length(g);
+  let total = a.w * (1.0 - hit.s) * (1.0 - hit.s) + b.w * hit.s * hit.s + dot(vec3f(x[f.x].w, x[f.y].w, x[f.z].w), hit.weight * hit.weight);
+  if (l < 1e-9 || total == 0.0) { return; }
+  let by = g * (params.untangle / (l * total));
+  accumulate(e.x, by * (a.w * (1.0 - hit.s)), FIXED);
+  accumulate(e.y, by * (b.w * hit.s), FIXED);
+  for (var k = 0u; k < 3u; k++) { accumulate(f[k], -by * (x[f[k]].w * hit.weight[k]), FIXED); }
+}
+
+/** p 离 center 超过 radius 时拉回到这么远 */
+fn within(p: vec3f, center: vec3f, radius: f32) -> vec3f {
+  let away = p - center;
+  return center + away * min(1.0, radius / max(length(away), 1e-12));
+}
+
+@compute @workgroup_size(GROUP_SIZE)
+fn applyPushes(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  let by = collect(i, FIXED);
+  let room = atomicLoad(&bound[i]);
+  if (x[i].w == 0.0) { return; }
+  // 查找时留了 slack 的余量，一对接触两侧各占一半：离预计走过的这一段不超过它，就碰不到没有登记过的布
+  let share = (f32((substep.x - 1u) % u32(params.searchInterval)) + 1.0) / params.searchInterval;
+  let start = searched[i].xyz + moves[i].led * share;
+  let own = moves[i].own;
+  // 分开褶层时也要求解板面接触，随后仍受自碰撞的安全行程限制。
+  let candidate = x[i].xyz + by;
+  let proposed = candidate + boardCorrection(candidate);
+  let gone = clamp(dot(proposed - start, own) / max(dot(own, own), 1e-12), 0.0, share);
+  var p = within(proposed, start + own * gone, params.slack / 2.0);
+  if (room != FREE) { p = within(p, previous[i].xyz + led[i].xyz, f32(room) / FIXED); }
+  led[i].w = select(0.0, 1.0, all(p == x[i].xyz));
+  x[i] = vec4f(p, x[i].w);
+}
+
+// 布贴着布是非弹性的、有摩擦：消去贴着的两处的相对速度，推开的位移不变成弹开的速度
+@compute @workgroup_size(GROUP_SIZE)
+fn dampContacts(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) { dampContact(c); }
+}
+
+fn dampContact(c: u32) {
+  let k = touching[c];
+  if (all(k == vec4f(0.0))) { return; }
+  let contact = contactAt(c);
+  let v = contact.v;
+  let w = vec4f(x[v.x].w, x[v.y].w, x[v.z].w, x[v.w].w);
+  var relative = velocity[v.x].xyz * k.x + velocity[v.y].xyz * k.y + velocity[v.z].xyz * k.z + velocity[v.w].xyz * k.w;
+  // 重叠的门襟是可以滑动的布边，切向减速不能超过法向冲量乘以摩擦系数。
+  let rest = vec4f(restPosition[v.x].w, restPosition[v.y].w, restPosition[v.z].w, restPosition[v.w].w);
+  if (dot(abs(k), select(vec4f(0.0), vec4f(1.0), rest <= vec4f(0.0))) > 1.0) {
+    let n = measure(contact.edgeEdge, x[v.x].xyz, x[v.y].xyz, x[v.z].xyz, x[v.w].xyz, false).normal;
+    let impact = dot(relative, n);
+    let slide = relative - n * impact;
+    relative = n * impact + slide * min(1.0, params.friction * abs(impact) / max(length(slide), 1e-9));
+  }
+  let total = dot(w, k * k);
+  for (var i = 0u; i < 4u; i++) { if (w[i] > 0.0) { accumulate(v[i], -relative * (w[i] * k[i] / total), FIXED_SPEED); } }
+}
+
+@compute @workgroup_size(GROUP_SIZE)
+fn applyDamping(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  velocity[i] += vec4f(collect(i, FIXED_SPEED), 0.0);
+  // 下一子步重新求上限
+  atomicStore(&bound[i], FREE);
+}
+
+// 静止的人台不再是拖动时唯一的参照。用抓取后的布速预测布层共同运动，固定点仍跟随人台。
+@compute @workgroup_size(GROUP_SIZE)
+fn followDrag(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  let base = carried[i].xyz;
+  let displacement = within(velocity[i].xyz * params.h, base, gripTravel(params));
+  led[i] = vec4f(select(base, displacement, x[i].w > 0.0), 0.0);
+}
+
+// 共同运动是预测值。拉扯时若几层布的预测不同，推开后还需用子步起点的实际间隙检查一次。
+// 可以限制总位移，也可以只限制朝对面的位移，允许沿布面滑动。每一对选保留行程更多的
+// 同一种界限，不能四个点各选各的。近乎平行的边没有公共法线，只用距离。
+@compute @workgroup_size(GROUP_SIZE)
+fn sweepDrag(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) { sweepContact(c); }
+}
+
+fn sweepContact(c: u32) {
+  let contact = contactAt(c);
+  let v = contact.v;
+  let gap = gapAtStart[c];
+  let drift = spread(contact.edgeEdge, carried[v.x].xyz, carried[v.y].xyz, carried[v.z].xyz, carried[v.w].xyz);
+  let room = max(0.0, separationAtStart[c] - drift) * SHARE * 0.5;
+  let normalRoom = (abs(gap.w) - drift) * SHARE * 0.5;
+  var radial = vec4f(1.0);
+  var projected = vec4f(1.0);
+  for (var k = 0u; k < 4u; k++) {
+    let i = v[k];
+    let displacement = x[i].xyz - previous[i].xyz - carried[i].xyz;
+    let travel = length(displacement);
+    let side = select(-1.0, 1.0, k == 0u || (k == 1u && contact.edgeEdge));
+    let closing = -side * sign(gap.w) * dot(displacement, gap.xyz);
+    if (travel > room) { radial[k] = room / travel; }
+    if (normalRoom > 0.0 && closing > normalRoom) { projected[k] = normalRoom / closing; }
+  }
+  let useNormal = normalRoom > 0.0 && dot(projected, vec4f(1.0)) > dot(radial, vec4f(1.0));
+  let safe = select(radial, projected, useNormal);
+  // 推开阶段已清空 sum。复用各点的第一项记需要撤回的最大比例，下一步取走并清零。
+  for (var k = 0u; k < 4u; k++) {
+    if (safe[k] < 1.0) { atomicMax(&sum[4u * v[k]], i32(ceil((1.0 - safe[k]) * FIXED))); }
+  }
+}
+
+@compute @workgroup_size(GROUP_SIZE)
+fn limitDrag(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  let undo = atomicExchange(&sum[4u * i], 0);
+  if (undo == 0 || x[i].w == 0.0) { return; }
+  let base = previous[i].xyz + carried[i].xyz;
+  x[i] = vec4f(mix(x[i].xyz, base, f32(undo) / FIXED), x[i].w);
+}

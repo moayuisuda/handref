@@ -1,0 +1,10 @@
+body {
+  font: 13px/1.5 ui-monospace, monospace;
+  background: #1b1c1f;
+  color: #ddd;
+  padding: 16px;
+}
+
+pre {
+  font: inherit;
+}

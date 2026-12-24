@@ -1,0 +1,728 @@
+import { BUTTON_THICKNESS, COMPRESSED_GAP, PLACKET_GAP, SHANK_LENGTH, SLOT_HALF, SLOT_RADIUS, SHANK_RADIUS } from './placket';
+import { Vector3 } from 'three';
+import type { BodyShape } from '../torso/bodyShape';
+import { BOARD, outsideSeat, STOOL } from '../torso/stool';
+import { BodyContacts } from './BodyContacts';
+import { SEARCH_LANES, type BoundKernel, type ClothGpu, type KernelName } from './clothGpu';
+import { NO_VERTEX, weaveElements, clothTopology, vertexInverseMass, type ClothPattern, type Edges, type Group, type Hinges } from './clothTopology';
+import type { Fabric } from './garments';
+import { GRIP_SPEED, MAX_SUBSTEPS, SUBSTEP, stepDuration } from './clothTime';
+
+/** 重铺预解的模拟时间上限（秒）。布被腿和地面夹紧时，局部张力可能一直无法释放。 */
+const RELAX_LIMIT = 1;
+/** 穿衣时把已解开的两襟拨向各自一侧。只施加一次短暂的力（牛），松手后完全自由。 */
+const RELEASE_STEPS = Math.round(0.4 / SUBSTEP);
+const RELEASE_FORCE = 0.045;
+/** motion.wgsl 的 Grip 在顶点列表前存目标位置、点数和本子步的抓取冲量信息。 */
+export const GRIP_HEADER_FLOATS = 8;
+/** 自碰撞的间距不超过网格边长的这一比例，见 selfDistance */
+const MESH_SHARE = 0.45;
+/**
+ * 找接触时额外留的余量（米）：约束互相推挤、加速的位移不体现在预计的移动里。
+ * 到下次查找之前，各点偏离预计要走的一段不超过它的一半
+ */
+const CONTACT_SLACK = 0.003;
+/**
+ * 布移动这么远（米）就重新找一遍可能碰到的布，最快每子步一遍；再快的布每子步也只走这么远。
+ * 查找的范围随它变大：范围大了，平整的布上相邻的格子也都算进来，接触成倍增加，反而更慢，还会超过接触缓冲容量
+ */
+const MAX_TRAVEL = 0.004;
+/** 每子步推开几遍 */
+const PUSHES = 8;
+/**
+ * 让夹在一起的布跟着人台一起走，每子步做几遍：一处改了会牵连旁边的，一遍传一层。结果在一帧内逐子步接着用；
+ * 一帧开头从头算起，多做几遍，要传得过两条腿之间夹着的六层百褶
+ */
+const TOGETHER = 4;
+const TOGETHER_FIRST = 16;
+/** 上装贴身绑定，袖料在每个子步都从手臂的位移出发。 */
+const SLEEVE_PASSES = 6;
+/** 已近于 selfDistance 的两层布，每子步最多推开这么多（米） */
+const RECOVERY = 1e-4;
+/** 已经穿插的布，每子步沿交线缩短的方向移动这么多（米） */
+const UNTANGLE = 3e-4;
+/** 接触和穿插缓冲的基础容量 */
+const MIN_CONTACTS = 1 << 17;
+const MIN_CROSSINGS = 1 << 12;
+/** 空间哈希的桶数，与 contactFind.wgsl 的 TABLE 相同 */
+const GRID_TABLE = 16384;
+/** 链表头和最大半径各占一张表，顶点的半径恒为零，只需清空链表头。 */
+const GRID_HEADERS = 2 * GRID_TABLE;
+
+/**
+ * 折痕锐度为 0、为 1 时的屈服角（弧度，相邻两个三角形之间），之间按对数过渡。
+ * 下限要大于衣身绕过身体的自然弧度（网格边长 / 躯干半径，约 0.1），否则平顺的衣身也会折成一块块碎面
+ */
+const CREASE_ROUND = 0.8;
+const CREASE_SHARP = 0.12;
+/** 折痕锐度为 1 时，屈服之前的抗弯刚度是为 0 时的多少倍 */
+const SHARP_RIGIDITY = 4;
+
+/**
+ * 布的内阻尼：每子步消去相邻两点相对速度的这一比例。纱线之间的摩擦很快吃掉布面自身的抖动，整块布一起的摆动不受影响；
+ * 没有它，约束互相拉扯（腋下挤在一起的布、绷紧的缝线）产生的速度无处消耗，布像被风吹着一样一直抖
+ */
+const INTERNAL_DAMPING = 0.3;
+/**
+ * 受压时的柔度（米/牛）：布几乎拉不长，但一压就塌成小于网格的细褶，只用很小的力抵抗。压缩也按几乎不可伸缩处理时，
+ * 肘弯里挤在一起的布没有地方可去，拉伸、弯曲、自碰撞互相拉锯，一直抖动
+ */
+const COMPRESSION = 0.4;
+
+/** 没有地面时地面的高度（米）：低到碰不到 */
+const NO_FLOOR = -1e3;
+/** 地面、凳面附近的预测位移过渡区（米），覆盖几层堆在一起的布褶 */
+const SUPPORT_RANGE = 0.09;
+
+/** 各着色器的工作组大小 */
+const WORKGROUP = 64;
+/** uniform 缓冲中各段的起点要对齐到 256 字节 */
+const UNIFORM_STRIDE = 256;
+
+/** 人台对各点的牵引（与 positions 同样排列） */
+export interface Anchors {
+  /** 锚点：固定点就在这里，其余点不离它超过 leash */
+  position: Float32Array;
+  /** 锚点处衣服的外法线：后挡的方向 */
+  normal: Float32Array;
+  /** 只能从锚点往这个方向去（袖头）；没有限制的点为 0 */
+  slide: Float32Array;
+  /** 人台这一帧把布从现在的位置带着走多远（米） */
+  carried: Float32Array;
+}
+
+export interface ClothInput extends ClothPattern {
+  /** 初始位置（版型姿态） */
+  positions: Float32Array;
+  collarStart: number;
+  fabric: Fabric;
+  /** 各点离锚点的最大距离（米） */
+  leash: Float32Array;
+  /** 人台站在地上（y = 0）、可能坐着凳子：布也落在上面（torso/stool.ts） */
+  grounded: boolean;
+  open: ReadonlySet<number>;
+  /** 后挡：各点沿锚点法线的反方向最多移动的距离（米） */
+  backstop: Float32Array;
+}
+
+/**
+ * 布料模拟：扩展的基于位置的动力学（XPBD），在显卡上做小步长迭代（着色器见 shaders/）。
+ *   - 机织布（weave.wgsl）：每个三角形按纸样经纬联合求解两个拉伸和剪切，每子步正反各扫两遍。
+ *   - 其他面料（stretch.wgsl）：网格每条边的长度约束，静止长度取自展平的裁片，几乎不可伸长；受压时阻力很小（COMPRESSION），
+ *     布向面外拱起成褶子。每子步正反各扫一遍（对称 Gauss–Seidel），只朝一个方向扫时误差被一路推到末端、不断放大；
+ *   - 弯曲（bend.wgsl）：相邻两个三角形的二面角趋向展平（离散薄壳，Grinspun 2003）：布是平的，衣服的立体全靠裁剪与缝合（拉伸约束），
+ *     版型曲面上衣身与袖筒交接处的折角不是布本身的形状，保留下来会在胸前留一道横棱。
+ *     刚度取面料的抗弯刚度、按网格尺寸换算，与网格疏密无关；挺括的面料褶子大而少、面与面之间是平整的大块。
+ *     折角超过屈服角之后弯矩不增反降（浆过的布、纸折出一道棱之后就顺着那道棱弯）：弯折集中到少数几条边上，面与面之间保持平整。
+ *     面料的 sharpness 越大，屈服角越小、屈服之前越硬，折痕越锐；为 0 时屈服角大到碰不到，弯折均匀散开成圆弧；
+ *     熨出的折痕（百褶、裤线）趋向的不是展平，而是熨好的角度；
+ *   - 地面与凳子（motion.wgsl）：布落在上面、从凳边垂下去，同样有摩擦；与人台夹着布时以人台为准；
+ *   - 碰撞（BodyContacts.ts、motion.wgsl）：人台的距离场，保持布料厚度的距离，接触处按摩擦系数抵消相对人台表面的切向滑动；
+ *   - 自碰撞（contactFind.wgsl、contactSolve.wgsl）：布面不穿过自己，袖子不会穿进衣身、褶子的两面不会互相穿过；
+ *   - 固定点（领座）跟随人台，各点与锚点的距离不超过 leash（长程约束，防止大幅动作后衣服脱落）；
+ *   - 后挡：各点沿锚点法线的反方向最多移动 backstop，不会陷进人台太深。碰撞只沿最近的表面推出去，
+ *     被夹住、越过手臂中线的点会从另一侧出来，手臂就从袖子里露出来；后挡总是把它推回原来的一侧。
+ *
+ * 自碰撞：两块三角形网格要互相穿过，必定先有一个点穿过一个三角形，或一条边穿过另一条边，只要这两种接触都守住，布就不会穿插。
+ *   1. 查找：布每移动 MAX_TRAVEL 就找出接下来可能碰到的点面对、边边对；
+ *   2. 推开：普通布面按 selfDistance 推开，重叠的门襟在扣脚压力下可压缩到压实间距；
+ *   3. 上限：每个点在一个子步里（相对人台带着走的位移）最多移动到离最近那层布的一半，两层布相向而行也碰不到
+ *      （Chen 2025「Offset Geometric Contact」的思路），于是每个子步结束时都没有穿插；
+ *   4. 解缠：动作太猛时仍会漏进去几处，那里的接触暂停，改为沿交线缩短的方向慢慢退出来。
+ *
+ * 拉伸、弯曲约束按互不共用顶点分组（clothTopology.ts），组内并行、组间依次。一帧的全部子步一次提交，算完读回位置与速度。
+ * 坐标为人体空间（米）。
+ */
+export class ClothSolver {
+  readonly count: number;
+  /** 当前位置与速度（step 完成后更新） */
+  readonly positions: Float32Array;
+  readonly velocity: Float32Array;
+  /** 各点另受的加速度（风，Wind.ts），每次 step 之前写入 */
+  readonly push: Float32Array;
+  readonly contacts: BodyContacts;
+  /** 自碰撞时两层布之间保持的距离（米）：各占一个布料厚度；不超过网格边长的一半，再大平整的布会被相邻的格子撑开 */
+  readonly selfDistance: number;
+
+  private readonly fabric: Fabric;
+  private readonly leash: Float32Array;
+  private readonly grounded: boolean;
+  /** 上一帧末凳面的高度 */
+  private stool = 0;
+  private readonly edges: Edges;
+  private readonly hinges: Hinges;
+  private readonly faceCount: number;
+  private readonly collarStart: number;
+
+  /** 本帧的锚点，每次 step 之前写入 */
+  readonly anchors: Anchors;
+  private releaseStep = 0;
+  private readonly backstop: Float32Array;
+  private readonly inverseMass: Float32Array;
+  /** 写给显卡、从显卡读回的每点 4 个数的数据 */
+  private readonly staging: Float32Array<ArrayBuffer>;
+
+  private readonly device: GPUDevice;
+  private readonly owned: GPUBuffer[] = [];
+  private readonly buffers: ReturnType<ClothSolver['createBuffers']>;
+  private readonly passes: ReturnType<ClothSolver['createPasses']>;
+
+  constructor(
+    private readonly gpu: ClothGpu,
+    input: ClothInput,
+  ) {
+    const { positions, index, pinned, fabric, leash, grounded, backstop } = input;
+    this.device = gpu.device;
+    this.collarStart = input.collarStart;
+    this.count = positions.length / 3;
+    this.positions = positions.slice();
+    this.velocity = new Float32Array(positions.length);
+    this.push = new Float32Array(positions.length);
+    const empty = () => new Float32Array(positions.length);
+    this.anchors = { position: empty(), normal: empty(), slide: empty(), carried: empty() };
+    this.staging = new Float32Array(this.count * 4);
+    this.backstop = backstop;
+    this.fabric = fabric;
+    this.leash = leash;
+    this.grounded = grounded;
+    const { edges, hinges } = clothTopology(input, input.positions, input.collarStart, fabric);
+    this.edges = edges;
+    this.hinges = hinges;
+    this.faceCount = index.length / 3;
+    const meanEdge = edges.length.reduce((sum, l) => sum + l, 0) / edges.length.length;
+    this.selfDistance = Math.min(2 * fabric.thickness, MESH_SHARE * meanEdge);
+    this.contacts = new BodyContacts(pinned, fabric.thickness, this.selfDistance);
+    this.inverseMass = vertexInverseMass(input, fabric.density, input.collarStart);
+    this.buffers = this.createBuffers(index, input.overlap, input.open);
+    this.passes = this.createPasses(input);
+  }
+
+  /** 每子步两层布各自移动半个间距，仍能在接触前找到彼此。 */
+  contactTravel(duration: number): number {
+    return 0.5 * this.selfDistance * duration / SUBSTEP;
+  }
+
+  /** 穿好衣服时只保存一次站姿。显存中的第四分量是逆质量，随位置原样保留。 */
+  saveStanding(): () => void {
+    const { device, buffers: { x, previous, velocity }, releaseStep, stool } = this;
+    const positions = this.positions.slice();
+    const standing = this.buffer(x.size);
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(x, 0, standing, 0, x.size);
+    device.queue.submit([encoder.finish()]);
+    return () => {
+      this.positions.set(positions);
+      this.velocity.fill(0);
+      this.releaseStep = releaseStep;
+      this.stool = stool;
+      const reset = device.createCommandEncoder();
+      reset.copyBufferToBuffer(standing, 0, x, 0, x.size);
+      reset.copyBufferToBuffer(standing, 0, previous, 0, x.size);
+      reset.clearBuffer(velocity);
+      device.queue.submit([reset.finish()]);
+    };
+  }
+
+  /** 重新铺布时沿用裁片、质量和约束，清掉旧姿势的速度和接触。 */
+  reset(stool: number, dressed = false): void {
+    // 存档里的门襟已经解开，不重复施加穿衣时拨开门襟的力。
+    if (dressed) this.releaseStep = RELEASE_STEPS;
+    this.stool = stool;
+    this.velocity.fill(0);
+    this.contacts.touched.fill(0);
+    const { device: { queue }, buffers, staging } = this;
+    staging.fill(0);
+    queue.writeBuffer(buffers.velocity, 0, staging);
+    this.packPositions(staging);
+    queue.writeBuffer(buffers.x, 0, staging);
+    queue.writeBuffer(buffers.previous, 0, staging);
+  }
+
+  /** 从现有布面起步，以给定的提布初速度预解到释放时刻。腰头等固定点始终跟着人台。 */
+  async lift(body: BodyShape, duration: number, acceleration: Vector3): Promise<void> {
+    const { velocity, staging } = this;
+    this.push.fill(0);
+    staging.fill(0);
+    for (let i = 0; i < this.count; i++) {
+      for (let k = 0; k < 3; k++) staging[4 * i + k] = velocity[3 * i + k];
+    }
+    this.device.queue.writeBuffer(this.buffers.velocity, 0, staging);
+    // 每次查找接触会写回带动量。人台在整个提布过程中不动。
+    const steps = Math.round(duration / SUBSTEP);
+    for (let i = 0; i < steps; i += MAX_SUBSTEPS) {
+      this.anchors.carried.fill(0);
+      await this.step(Math.min(MAX_SUBSTEPS, steps - i) * SUBSTEP, acceleration, body, 'lift');
+    }
+    this.reset(body.pose.stool);
+  }
+
+  private packPositions(out: Float32Array): void {
+    for (let i = 0; i < this.count; i++) {
+      for (let k = 0; k < 3; k++) out[i * 4 + k] = this.positions[i * 3 + k];
+      out[i * 4 + 3] = this.inverseMass[i];
+    }
+  }
+
+  /** 布面按边长计算拉伸的均方根，受压起褶的部分不能抵消拉伸。
+   * 自由边另量总伸长，避免裙摆的张力被整张布平均掉。 */
+  private overstretched(limit: number): boolean {
+    const { positions: x, edges: { pairs, length, opposite } } = this;
+    let excess = 0, rest = 0, borderLength = 0, borderStretch = 0;
+    for (let i = 0; i < length.length; i++) {
+      const a = 3 * pairs[2 * i], b = 3 * pairs[2 * i + 1];
+      const distance = Math.hypot(x[a] - x[b], x[a + 1] - x[b + 1], x[a + 2] - x[b + 2]);
+      const stretch = Math.max(0, distance - length[i]);
+      if (opposite[2 * i + 1] === NO_VERTEX && this.inverseMass[pairs[2 * i]] > 0) {
+        borderLength += length[i];
+        borderStretch += stretch;
+      }
+      excess += stretch ** 2;
+      rest += length[i] ** 2;
+    }
+    return excess > limit ** 2 * rest || borderStretch > limit * borderLength;
+  }
+
+  /** 张力已降低时，布面仍可能在整体回弹。用均方根速度估计下一批子步内的位移。 */
+  private stillMoving(dt: number): boolean {
+    let sum = 0;
+    for (const v of this.velocity) sum += v * v;
+    return sum * dt ** 2 > this.count * this.fabric.thickness ** 2;
+  }
+
+  /** 铺开时的几何变形不应带入实际运动。在固定人台上无外力地释放预拉伸，保留自碰撞和折痕。 */
+  async relax(body: BodyShape, limit: number): Promise<void> {
+    const unloaded = new Vector3();
+    this.push.fill(0);
+    this.reset(body.pose.stool);
+    const dt = MAX_SUBSTEPS * SUBSTEP;
+    let elapsed = 0;
+    while (elapsed < RELAX_LIMIT && (this.stillMoving(dt) || this.overstretched(limit))) {
+      this.anchors.carried.fill(0);
+      await this.step(dt, unloaded, body);
+      elapsed += dt;
+    }
+    if (elapsed > 0) this.reset(body.pose.stool);
+  }
+
+  /** 推进 dt 秒，完成后 positions 为新的位置。gravity：人体空间中的重力加速度；body：本帧姿态下的人台 */
+  async step(dt: number, gravity: Vector3, body: BodyShape, grip?: Float32Array<ArrayBuffer> | 'lift'): Promise<void> {
+    const substeps = Math.round(stepDuration(dt) / SUBSTEP);
+    const gripSpeed = grip ? GRIP_SPEED : 0;
+    this.contacts.find(body, this.positions, this.velocity, substeps * SUBSTEP, gripSpeed);
+    if (this.grounded) {
+      this.contacts.lead(this.anchors.carried);
+      this.support(body.pose.stool - this.stool, body.pose.board);
+    }
+    const speed = Math.max(gripSpeed, this.speed(substeps));
+    const interval = Math.min(Math.max(Math.floor(MAX_TRAVEL / (speed * SUBSTEP)), 1), substeps);
+    const travel = Math.min(speed * SUBSTEP * interval + CONTACT_SLACK, MAX_TRAVEL);
+    this.upload(substeps, interval, travel, gravity, body.pose.stool, body.pose.board);
+    if (grip && grip !== 'lift') this.device.queue.writeBuffer(this.buffers.grip, 0, grip);
+    const encoder = this.device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    const follow = !!grip || body.pose.board || this.needsFollow(substeps);
+    this.encode(pass, substeps, interval, follow, grip && grip !== 'lift' ? 'grab' : grip);
+    pass.end();
+    const { x, velocity, readback } = this.buffers;
+    encoder.copyBufferToBuffer(x, 0, readback, 0, x.size);
+    encoder.copyBufferToBuffer(velocity, 0, readback, x.size, velocity.size);
+    this.device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    const values = new Float32Array(readback.getMappedRange());
+    for (let i = 0; i < this.count; i++) {
+      for (let k = 0; k < 3; k++) {
+        this.positions[i * 3 + k] = values[i * 4 + k];
+        this.velocity[i * 3 + k] = values[(this.count + i) * 4 + k];
+      }
+    }
+    readback.unmap();
+  }
+
+  /**
+   * 地面、凳面会挡住向下运动的布。给附近的布层连续分配预计位移，
+   * 避免只有贴到凳面的那一层突然上行、其余层仍随骨盆下落。
+   * 接触位置和摩擦由 motion.wgsl 逐子步计算，这里只影响自碰撞的移动范围。
+   */
+  private support(rise: number, board: boolean): void {
+    const { positions: x, anchors: { carried } } = this;
+    for (let o = 0; o < x.length; o += 3) {
+      const y = x[o + 1] - this.fabric.thickness;
+      const dy = carried[o + 1];
+      if (y > this.stool + SUPPORT_RANGE || dy >= Math.max(0, rise)) continue;
+      const gap = Math.max(Math.abs(y - this.stool), outsideSeat(x[o], x[o + 2], board));
+      const ground = Math.max(0, -dy) * Math.max(0, 1 - Math.max(y, 0) / SUPPORT_RANGE);
+      const seat = Math.max(0, rise - dy) * Math.max(0, 1 - gap / SUPPORT_RANGE);
+      carried[o + 1] += Math.max(ground, seat);
+    }
+  }
+
+  /** 换下这件衣服时释放显存 */
+  dispose(): void {
+    for (const buffer of this.owned) buffer.destroy();
+  }
+
+  /**
+   * 各点牵引全为零，又没有坐板或地面修正时，布层间传递多少次也仍为零。
+   * applyPushes 把自由点限制在每段预测行程 + 半份余量内。按每子步都重查估算
+   * 整帧最大下降量，固定点另查锚点高度。风、重力和布本身的碰撞仍正常求解。
+   */
+  private needsFollow(substeps: number): boolean {
+    const { positions, anchors: { carried, position } } = this;
+    const reach = substeps * (MAX_TRAVEL + CONTACT_SLACK);
+    for (let o = 0; o < positions.length; o += 3) {
+      if (carried[o] !== 0 || carried[o + 1] !== 0 || carried[o + 2] !== 0) return true;
+      if (this.grounded && (positions[o + 1] <= reach || position[o + 1] <= reach)) return true;
+    }
+    return false;
+  }
+
+  /** 一帧的全部计算 */
+  private encode(pass: GPUComputePassEncoder, substeps: number, interval: number, follow: boolean, drive: 'grab' | 'lift' | undefined): void {
+    const { passes, count, faceCount, edges } = this;
+    // 同一约束各颜色组只换绑定，流水线保持不变。
+    let active: GPUComputePipeline | undefined;
+    const run = ({ pipeline, group }: BoundKernel, size: number) => {
+      if (active !== pipeline) {
+        pass.setPipeline(pipeline);
+        active = pipeline;
+      }
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(Math.ceil(size / WORKGROUP));
+    };
+    const sweep = (groups: { kernel: BoundKernel; count: number }[]) => groups.forEach(({ kernel, count }) => run(kernel, count));
+    const grabbed = drive === 'grab';
+    const woven = typeof this.fabric.stretch !== 'number';
+    // 抓取约束与布面约束交替求解，每次抓取后都让布传递张力。手不能覆盖最后的抗拉结果。
+    const stretchWithGrip = (groups: typeof passes.stretchBackward) => {
+      if (grabbed) run(passes.holdFabric, 1);
+      sweep(groups);
+    };
+    const edgeCount = edges.length.length;
+    const directional = typeof this.fabric.stretch === 'number' && (this.fabric.warpCompression ?? 1) !== 1;
+    for (let s = 0; s < substeps; s++) {
+      if (drive === 'grab') run(passes.pullFabric, 1);
+      // 跳过共同位移时仍要清掉上一子步留下的 led.w（布点静止标记）。
+      else if (!drive && (s === 0 || !this.grounded || !follow)) run(passes.followAnchors, count);
+      if (s % interval === 0) {
+        // 预测抓取带动的布层时先沿经纬传递张力。查找与后续接触沿用同一段预测。
+        if (drive) {
+          run(passes.followDrag, count);
+          sweep(passes.transport);
+        }
+        run(passes.predictMoves, count);
+        run(passes.clearCounts, 1);
+        run(passes.clearGrid, GRID_TABLE);
+        run(passes.gridVertices, count);
+        run(passes.findCrowded, count);
+        run(passes.clearGrid, GRID_HEADERS);
+        run(passes.gridFaces, faceCount);
+        run(passes.findCrossings, SEARCH_LANES * edgeCount);
+        run(passes.findFaceContacts, SEARCH_LANES * count);
+        run(passes.clearGrid, GRID_HEADERS);
+        run(passes.gridEdges, edgeCount);
+        run(passes.findEdgeContacts, SEARCH_LANES * edgeCount);
+        run(passes.limitCounts, 1);
+      }
+      run(passes.integrate[s], count);
+      if (passes.release && this.releaseStep < RELEASE_STEPS) {
+        run(passes.release.kernels[s], passes.release.count);
+        this.releaseStep++;
+      }
+      // 经向比纬向容易压缩时，固定的分组顺序会让纵向相邻边交替松紧。
+      // 交替扫描方向抵消顺序偏差，仍在弯曲前后各投影一次。机织单元首轮需要清空乘子。
+      const reverse = directional && s % 2 === 1;
+      sweep(reverse ? passes.stretchBackward : passes.stretchFirst);
+      sweep(passes.bends);
+      sweep(reverse ? passes.stretchForward : passes.stretchBackward);
+      // 机织单元靠双向迭代传递经纬张力。沿边解算的面料只在抓取时补这一轮。
+      if (grabbed || woven) {
+        stretchWithGrip(passes.stretchForward);
+        stretchWithGrip(passes.stretchBackward);
+      }
+      // 机织单元允许剪切，不能用三角形斜边限制它的形变。
+      if (grabbed && !woven) stretchWithGrip(passes.limitStretch);
+      if (passes.buttons) run(passes.buttons.kernel, passes.buttons.count);
+      run(passes.constrain[s], count);
+      // 放在最后：推离人台时，挤在腋下、肘窝里的布会被推到一起，先分开再推又会挤穿
+      run(passes.measureStart, count);
+      const iterations = this.grounded ? (s === 0 ? TOGETHER_FIRST : TOGETHER) : SLEEVE_PASSES;
+      for (let k = 0; follow && k < iterations; k++) {
+        run(passes.followTogether, count);
+        run(passes.applyTogether[s], count);
+      }
+      run(passes.boundMoves, count);
+      run(passes.untangle, count);
+      for (let k = 0; k < PUSHES; k++) {
+        run(passes.pushApart, count);
+        run(passes.applyPushes[s], count);
+      }
+      if (drive) {
+        run(passes.sweepDrag, count);
+        run(passes.limitDrag, count);
+      }
+      run(passes.updateVelocity, count);
+      run(passes.dampContacts, count);
+      run(passes.applyDamping, count);
+      sweep(passes.internalDamping);
+    }
+  }
+
+  /** 写入这一帧的参数、锚点与人台的切平面 */
+  private upload(substeps: number, interval: number, travel: number, gravity: Vector3, stool: number, board: boolean): void {
+    const { buffers, staging, anchors, contacts } = this;
+    const { queue } = this.device;
+    const pack = (buffer: GPUBuffer, xyz: Float32Array, w?: Float32Array, divisor = 1) => {
+      for (let i = 0; i < this.count; i++) {
+        for (let k = 0; k < 3; k++) staging[i * 4 + k] = xyz[i * 3 + k] / divisor;
+        staging[i * 4 + 3] = w ? w[i] : 0;
+      }
+      queue.writeBuffer(buffer, 0, staging);
+    };
+    pack(buffers.anchor, anchors.position, this.backstop);
+    pack(buffers.anchorNormal, anchors.normal, this.leash);
+    pack(buffers.slide, anchors.slide);
+    pack(buffers.push, this.push);
+    pack(buffers.carried, anchors.carried, undefined, substeps);
+    queue.writeBuffer(buffers.plane, 0, contacts.planes);
+    queue.writeBuffer(buffers.sweep, 0, contacts.sweeps);
+    queue.writeBuffer(buffers.params, 0, this.params(substeps, interval, travel, gravity, stool, board));
+    this.stool = stool;
+  }
+
+  /** 与 common.wgsl 的 Params 逐项对应 */
+  private params(substeps: number, interval: number, travel: number, gravity: Vector3, stool: number, board: boolean): ArrayBuffer {
+    const h2 = SUBSTEP * SUBSTEP;
+    const { fabric, selfDistance } = this;
+    // 取布此刻的样子：拉长了的边按原长分格子会漏找，从那里穿过去
+    const longest = longestEdge(this.positions, this.edges.pairs);
+    const { rigidity, sharpness } = fabric;
+    // 两点各自移动 travel 以内，相对的移动至多两倍
+    const reach = selfDistance + CONTACT_SLACK + 2 * travel;
+    const data = new ArrayBuffer(UNIFORM_STRIDE);
+    const floats = [
+      ...gravity,
+      SUBSTEP,
+      Math.max(0, 1 - fabric.damping * SUBSTEP),
+      typeof fabric.stretch === 'number' ? fabric.stretch / h2 : 0,
+      COMPRESSION / h2,
+      1 / (rigidity * SHARP_RIGIDITY ** sharpness * h2),
+      CREASE_ROUND * (CREASE_SHARP / CREASE_ROUND) ** sharpness,
+      fabric.thickness,
+      fabric.friction,
+      this.grounded ? 0 : NO_FLOOR,
+      INTERNAL_DAMPING,
+      selfDistance,
+      CONTACT_SLACK,
+      RECOVERY,
+      UNTANGLE,
+      longest,
+      interval,
+      travel,
+      // 格子边长不小于两个图元可能碰到时中心的最大距离：三角形的中心离顶点不超过最长边的 2/3，边的中心离端点 1/2
+      Math.hypot(reach, longest / Math.SQRT2),
+      Math.max(reach + (2 / 3) * longest, (7 / 6) * longest),
+      reach + longest,
+    ];
+    new Float32Array(data).set(floats);
+    new Uint32Array(data, floats.length * 4).set([this.count, this.faceCount, this.edges.length.length, this.collarStart]);
+    new Float32Array(data).set([
+      substeps, board ? BOARD.z : STOOL.z, STOOL.radius, STOOL.round, this.stool, stool,
+      PLACKET_GAP, COMPRESSED_GAP, SHANK_LENGTH, this.releaseStep, RELEASE_STEPS, RELEASE_FORCE,
+      BOARD.width / 2, BOARD.height / 2, BOARD.depth / 2, board ? BOARD.round : 0,
+      GRIP_SPEED * SUBSTEP, fabric.density,
+    ], floats.length + 4);
+    return data;
+  }
+
+  /** 最快的一点的速率（米 / 秒）：布自身的、人台这一帧带着走的、布相对人台的 */
+  private speed(substeps: number): number {
+    const { velocity: v, anchors: { carried } } = this;
+    const duration = substeps * SUBSTEP;
+    let speed2 = 0;
+    for (let o = 0; o < v.length; o += 3) {
+      let own = 0, led = 0, relative = 0;
+      for (let k = o; k < o + 3; k++) {
+        const by = carried[k] / duration;
+        own += v[k] ** 2;
+        led += by ** 2;
+        relative += (v[k] - by) ** 2;
+      }
+      speed2 = Math.max(speed2, own, led, relative);
+    }
+    return Math.sqrt(speed2);
+  }
+
+  private buffer(data: ArrayBufferView<ArrayBuffer> | number, usage = GPUBufferUsage.STORAGE): GPUBuffer {
+    const size = typeof data === 'number' ? data : data.byteLength;
+    const buffer = this.device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    if (typeof data !== 'number') this.device.queue.writeBuffer(buffer, 0, data);
+    this.owned.push(buffer);
+    return buffer;
+  }
+
+  private createBuffers(index: Uint32Array, overlap: Uint32Array, open: ReadonlySet<number>) {
+    const { count, faceCount, edges, hinges, positions, inverseMass } = this;
+    const edgeCount = edges.length.length;
+    const x = new Float32Array(count * 4), faces = new Uint32Array(faceCount * 4), edgeRest = new Float32Array(edgeCount * 4);
+    this.packPositions(x);
+    for (let t = 0; t < faceCount; t++) faces.set(index.subarray(t * 3, t * 3 + 3), t * 4);
+    for (let e = 0; e < edgeCount; e++) edgeRest.set([edges.length[e], inverseMass[edges.pairs[e * 2]], inverseMass[edges.pairs[e * 2 + 1]], edges.stiffness[e]], e * 4);
+    const restPosition = x.slice();
+    for (let i = 0; i < count; i++) restPosition[i * 4 + 3] = 1;
+    for (let e = 0; e < edgeCount; e++) {
+      const a = edges.pairs[e * 2], b = edges.pairs[e * 2 + 1];
+      const longer = edges.length[e] / Math.hypot(...[0, 1, 2].map((k) => positions[a * 3 + k] - positions[b * 3 + k]));
+      for (const v of [a, b]) restPosition[v * 4 + 3] = Math.max(restPosition[v * 4 + 3], longer);
+    }
+    for (const v of overlap) restPosition[v * 4 + 3] = 0;
+    // 未穿过扣眼的扣面留在两片布之间，参与层间接触。
+    for (const v of open) restPosition[v * 4 + 3] = -(BUTTON_THICKNESS + SHANK_LENGTH);
+    // 长款百褶裙落地时多层堆叠，接触对数随布片网格增长。
+    const capacity = this.grounded ? Math.max(MIN_CONTACTS, 36 * count) : MIN_CONTACTS;
+    const perVertex = count * 16;
+    const readback = this.device.createBuffer({ size: perVertex * 2, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    this.owned.push(readback);
+    return {
+      readback,
+      params: this.buffer(UNIFORM_STRIDE, GPUBufferUsage.UNIFORM),
+      x: this.buffer(x),
+      restPosition: this.buffer(restPosition),
+      previous: this.buffer(x),
+      velocity: this.buffer(perVertex),
+      anchor: this.buffer(perVertex),
+      anchorNormal: this.buffer(perVertex),
+      slide: this.buffer(perVertex),
+      carried: this.buffer(perVertex),
+      push: this.buffer(perVertex),
+      grip: this.buffer((GRIP_HEADER_FLOATS + 2 * count) * Float32Array.BYTES_PER_ELEMENT),
+      led: this.buffer(perVertex),
+      moves: this.buffer(perVertex * 2),
+      searched: this.buffer(perVertex),
+      plane: this.buffer(perVertex),
+      sweep: this.buffer(perVertex),
+      faces: this.buffer(faces),
+      edges: this.buffer(edges.pairs as Uint32Array<ArrayBuffer>),
+      opposite: this.buffer(edges.opposite as Uint32Array<ArrayBuffer>),
+      edgeRest: this.buffer(edgeRest),
+      hinges: this.buffer(hinges.vertices as Uint32Array<ArrayBuffer>),
+      hingeWeight: this.buffer(hinges.weight as Float32Array<ArrayBuffer>),
+      grid: this.buffer((GRID_HEADERS + Math.max(count, faceCount, edgeCount)) * 4),
+      balls: this.buffer(Math.max(faceCount, edgeCount) * 16),
+      flags: this.buffer(count * 4),
+      separationAtStart: this.buffer(capacity * 4),
+      gapAtStart: this.buffer(capacity * 16),
+      contacts: this.buffer(capacity * 16),
+      touching: this.buffer(capacity * 16),
+      // 长裙在地面堆叠时可同时有数千处边面相交，按边数预留，求解只遍历实际记录。
+      crossings: this.buffer(Math.max(MIN_CROSSINGS, edgeCount) * 8),
+      counts: this.buffer(8),
+      sum: this.buffer(perVertex),
+      bound: this.buffer(new Uint32Array(count).fill(0xffffffff)),
+    };
+  }
+
+  private createPasses(input: ClothInput) {
+    const { fasteners: all, open, fabric } = input;
+    const { buffers, edges, hinges } = this;
+    const bind = (name: KernelName, extra = {}) => this.gpu.bind(name, { ...buffers, ...extra });
+    /** 一组小的 uniform，每项 4 个整数 */
+    const uniforms = (values: number[][]) => {
+      const data = new Uint32Array((values.length * UNIFORM_STRIDE) / 4);
+      values.forEach((v, i) => data.set(v, (i * UNIFORM_STRIDE) / 4));
+      const buffer = this.buffer(data, GPUBufferUsage.UNIFORM);
+      return values.map((_, i): GPUBufferBinding => ({ buffer, offset: i * UNIFORM_STRIDE, size: 16 }));
+    };
+    const edgeRanges = uniforms(edges.groups.map(({ start, count }) => [start, count]));
+    const hingeRanges = uniforms(hinges.groups.map(({ start, count }) => [start, count]));
+    const substeps = uniforms(Array.from({ length: MAX_SUBSTEPS }, (_, s) => [s + 1]));
+    const perGroup = (name: KernelName, groups: Group[], ranges: GPUBufferBinding[], extra = {}) =>
+      groups.map(({ count }, g) => ({ kernel: bind(name, { ...extra, range: ranges[g] }), count }));
+    const membrane = () => {
+      if (typeof fabric.stretch === 'number') {
+        const edgesPass = perGroup('solveStretch', edges.groups, edgeRanges, { value: buffers.x });
+        return { first: edgesPass, repeat: edgesPass };
+      }
+      // 统一两种网格的受压能量。等边三角网格在双向等量压缩 ε 时，每条边由两面共用，
+      // 单位面积储能为 √3 ε² / COMPRESSION。边约束正反各施力一次，机织布在子步内累计乘子，
+      // 因此按两次独立投影的小变形近似折算单位面积的抗压柔度。
+      const { groups, elements } = weaveElements(input, fabric.stretch, SUBSTEP, COMPRESSION / (2 * Math.sqrt(3)));
+      const storage = { elements: this.buffer(elements) };
+      const pass = (first: boolean) => {
+        const ranges = uniforms(groups.map(({ start, count }) => [start, count, Number(first)]));
+        return perGroup('solveWeave', groups, ranges, storage);
+      };
+      return { first: pass(true), repeat: pass(false) };
+    };
+    const { first: stretchFirst, repeat: stretchForward } = membrane();
+    const transport = perGroup('transport', edges.groups, edgeRanges, { value: buffers.led });
+    // 每颗扣子独占一组顶点，孔沿随外片转动。不把扣脚当成三角网格边。
+    const fasteners = all.filter((f) => !open.has(f.button));
+    let buttons: { kernel: BoundKernel; count: number } | null = null;
+    if (fasteners.length) {
+      const ids = new Uint32Array(fasteners.length * 8);
+      const sizes = new Float32Array(ids.buffer);
+      fasteners.forEach(({ button, center, minus, plus, below, above }, i) => {
+        ids.set([button, center, minus, plus, below, above], 8 * i);
+        sizes.set([SLOT_HALF, SLOT_RADIUS - SHANK_RADIUS], 8 * i + 6);
+      });
+      buttons = { kernel: bind('solveButtons', { closures: this.buffer(ids) }), count: fasteners.length };
+    }
+    let release = null;
+    if (open.size) {
+      const pulls = this.buffer(Uint32Array.from(all.filter((f) => open.has(f.button))
+        .flatMap(({ center, button, eyeEdge, buttonEdge }) => [center, button, eyeEdge, buttonEdge])));
+      release = { kernels: substeps.map((substep) => bind('releaseButtons', { pulls, substep })), count: open.size };
+    }
+    return {
+      buttons,
+      release,
+      predictMoves: bind('predictMoves'),
+      clearCounts: bind('clearCounts'),
+      clearGrid: bind('clearGrid'),
+      gridVertices: bind('gridVertices'),
+      findCrowded: bind('findCrowded'),
+      gridFaces: bind('gridFaces'),
+      findCrossings: bind('findCrossings'),
+      findFaceContacts: bind('findFaceContacts'),
+      gridEdges: bind('gridEdges'),
+      findEdgeContacts: bind('findEdgeContacts'),
+      limitCounts: bind('limitCounts'),
+      pullFabric: bind('pullFabric'),
+      holdFabric: bind('holdFabric'),
+      integrate: substeps.map((substep) => bind('integrate', { substep })),
+      constrain: substeps.map((substep) => bind('constrain', { substep })),
+      limitStretch: typeof fabric.stretch === 'number' ? perGroup('limitStretch', edges.groups, edgeRanges, { value: buffers.x }) : [],
+      stretchFirst,
+      stretchForward,
+      stretchBackward: [...stretchForward].reverse(),
+      bends: perGroup('solveBends', hinges.groups, hingeRanges),
+      internalDamping: perGroup('dampInternal', edges.groups, edgeRanges, { value: buffers.velocity }),
+      followAnchors: bind('followAnchors'),
+      followDrag: bind('followDrag'),
+      transport: [...transport, ...transport.slice().reverse()],
+      sweepDrag: bind('sweepDrag'),
+      limitDrag: bind('limitDrag'),
+      measureStart: bind('measureStart'),
+      followTogether: bind('followTogether'),
+      applyTogether: substeps.map((substep) => bind('applyTogether', { substep })),
+      boundMoves: bind('boundMoves'),
+      pushApart: bind('pushApart'),
+      untangle: bind('untangle'),
+      applyPushes: substeps.map((substep) => bind('applyPushes', { substep })),
+      updateVelocity: bind('updateVelocity'),
+      dampContacts: bind('dampContacts'),
+      applyDamping: bind('applyDamping'),
+    };
+  }
+}
+
+/** 布面上最长的一条边（米） */
+function longestEdge(x: Float32Array, pairs: Uint32Array): number {
+  let longestSquared = 0;
+  for (let e = 0; e < pairs.length; e += 2) {
+    const a = pairs[e] * 3, b = pairs[e + 1] * 3;
+    const dx = x[a] - x[b], dy = x[a + 1] - x[b + 1], dz = x[a + 2] - x[b + 2];
+    longestSquared = Math.max(longestSquared, dx * dx + dy * dy + dz * dz);
+  }
+  return Math.sqrt(longestSquared);
+}

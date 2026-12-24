@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>HandRef · Tracking replay</title>
+    <link rel="stylesheet" href="/bench/tools.css" />
+    <style>
+      .row { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; margin: 8px 0; }
+      #views { max-width: 100%; }
+      #time { width: 100%; }
+    </style>
+  </head>
+  <body>
+    <p>Load a tracking JSON file to replay its landmarks at the recorded timestamps. Export the last five seconds from the camera panel with <code>?record</code> enabled.</p>
+    <input id="file" type="file" accept="application/json" />
+    <p id="captions"></p>
+    <div class="row"><canvas id="landmarks"></canvas><img id="views" alt="" /></div>
+    <input id="time" type="range" min="0" max="0" value="0" />
+    <p id="label"></p>
+    <script type="module" src="/bench/replay.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,39 @@
+{
+  "name": "handref",
+  "private": true,
+  "version": "1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "description": "Interactive 3D hand poses and cloth simulation for drawing reference.",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "typecheck:tools": "tsc -p tsconfig.tools.json",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:tracking": "vitest run test/HandFitter.test.ts test/HandsController.test.ts test/landmarks.test.ts",
+    "test:cloth": "vitest run test/garment.test.ts test/clothWorker.test.ts",
+    "test:site": "vitest run test/site.test.mjs",
+    "bench-freihand": "node scripts/bench-freihand.mjs",
+    "bench-occlusion": "node scripts/bench-occlusion.mjs photos",
+    "bench-recording": "node scripts/bench-occlusion.mjs recording",
+    "learn-pose-prior": "node scripts/learn-pose-prior.mjs",
+    "fit-legs": "node scripts/fit-legs.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@mediapipe/tasks-vision": "^1.5.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/three": "^0.187.0",
+    "@webgpu/types": "^0.1.74",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "webgpu": "^0.6.2"
+  }
+}

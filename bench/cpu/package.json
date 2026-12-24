@@ -1,0 +1,14 @@
+{
+  "name": "handref-cloth-pilot",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "asc solver.ts --enable simd --runtime stub --optimizeLevel 3 --noAssert --outFile node_modules/solver.wasm",
+    "bench": "npm run build && cd ../.. && CLOTH_PILOT=1 vitest run bench/cpu/pilot.test.ts --testTimeout 120000 --silent=false && cd bench/cpu && npm run offline",
+    "offline": "node --experimental-strip-types offline.mjs"
+  },
+  "devDependencies": {
+    "assemblyscript": "0.28.9"
+  }
+}

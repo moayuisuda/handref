@@ -1,0 +1,114 @@
+@import './theme.css';
+
+/* 各语言关于页共用工具页的主题 */
+body {
+  margin: 0;
+}
+
+.about {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 24px 64px;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.about-nav {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 40px;
+  border-bottom: 1px solid var(--divider);
+  padding-bottom: 20px;
+}
+
+.about-nav h1 {
+  margin: 0 auto 0 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.about a {
+  color: var(--text);
+  text-underline-offset: 3px;
+}
+
+.about-nav a {
+  color: var(--text-2);
+  text-decoration: none;
+}
+
+.about-nav .wordmark {
+  color: var(--text);
+}
+
+.about h2 {
+  margin: 28px 0 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--divider);
+  font-size: 17px;
+  letter-spacing: -0.01em;
+}
+
+.about h2 + p,
+.credits ul {
+  margin: 8px 0 0;
+}
+
+.about p,
+.about li {
+  color: var(--text-2);
+}
+
+.about li + li {
+  margin-top: 8px;
+}
+
+.about .lead {
+  font-size: 17px;
+  color: var(--text);
+}
+
+.notice {
+  max-width: 540px;
+  padding-top: clamp(48px, 18vh, 160px);
+  font-size: 16px;
+  line-height: 1.85;
+  text-wrap: balance;
+}
+
+.notice .lead {
+  font-size: clamp(16px, 4.6vw, 21px);
+  font-weight: 600;
+}
+
+.notice span {
+  white-space: nowrap;
+}
+
+.about-link {
+  margin: 6px 0;
+  font-size: 14px;
+}
+
+.about-link a {
+  white-space: nowrap;
+}
+
+.credits ul {
+  padding-inline-start: 20px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.about a:hover {
+  color: var(--focus);
+  text-decoration: underline;
+}
+
+@media (max-width: 540px) {
+  .about { padding: 16px 20px 40px; }
+  .notice { padding-top: 12vh; }
+  .about-nav { padding-bottom: 16px; margin-bottom: 24px; }
+}

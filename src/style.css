@@ -1,0 +1,1224 @@
+@import './theme.css';
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  /* 手机浏览器的地址栏会伸缩：用动态视口高度，面板底部不被遮住 */
+  height: 100dvh;
+  overflow: hidden;
+}
+
+#app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 26vw, 368px);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  /* 拖动时避免长按选中文字或弹出 iOS 菜单，滚动和缩放仍由各区域控制。 */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ───────── 画布区域 ───────── */
+
+#viewport {
+  container-type: inline-size;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#viewport canvas {
+  display: block;
+  touch-action: none;
+}
+
+/* 顶栏独占一行，品牌及导航不会随模型背景或镜头位置改变对比度。 */
+.top-bar {
+  /* iOS 主屏幕应用从吸顶栏取状态栏底色。保留网格占位，避免系统渐变模糊盖住导航。 */
+  position: sticky;
+  top: 0;
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-height: 56px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 20px;
+  background: var(--panel);
+}
+
+.wordmark {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+#about-link {
+  white-space: nowrap;
+  color: var(--text-2);
+  text-decoration: none;
+}
+
+#about-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* 画面中央的加载提示：viewport 带 loading 时显示（写在 index.html 里，脚本还没下载完就有；之后由 App 决定） */
+#loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  /* 加载时背景随画布设置变化，使用独立底色保证提示对比度。 */
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+  pointer-events: none;
+  /* 很快就好时不闪一下 */
+  animation: loading-appear 0.2s 0.15s backwards;
+}
+
+#loading::before {
+  width: 28px;
+  height: 28px;
+}
+
+#viewport.switching #loading {
+  z-index: 3;
+  pointer-events: auto;
+  padding: 20px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+#loading button {
+  pointer-events: auto;
+}
+
+#viewport:not(.loading):not(.switching) #loading,
+#loading.failed::before {
+  display: none;
+}
+
+@keyframes loading-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 工具栏上方的提示：这台设备上显示不了的内容 */
+.viewport-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 76px;
+  max-height: calc(100% - 88px);
+  overflow: auto;
+  width: max-content;
+  max-width: min(420px, calc(100% - 32px));
+  margin: 0;
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  text-align: center;
+  color: var(--text-2);
+}
+
+.notice-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.viewport-notice textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  font: 12px var(--font-mono);
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+.toolbar,
+.viewport-notice,
+.cloth-status,
+.cloth-tools {
+  background: var(--panel);
+  box-shadow: var(--shadow-float);
+  border-radius: var(--radius-lg);
+}
+
+/* 小窗隐藏时工具栏居中，显示时由小窗的自动外边距把工具栏推到右侧。 */
+.viewport-tools {
+  position: absolute;
+  inset: auto 20px 20px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toolbar {
+  --control-height: 30px;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 5px;
+  flex: none;
+  background: var(--border);
+}
+
+.cloth-tools {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+}
+
+.cloth-status {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  right: calc(100% + 8px);
+  width: max-content;
+  max-width: min(220px, 60vw);
+  padding: 9px 12px;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.cloth-status:empty { display: none; }
+
+.cloth-tools .button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--text-2);
+  box-shadow: none;
+}
+
+.cloth-tools .button:hover {
+  color: var(--text);
+  box-shadow: none;
+}
+
+.cloth-tools .icon {
+  width: 19px;
+  height: 19px;
+}
+
+.cloth-tools .pull-cloth {
+  margin-bottom: 7px;
+  position: relative;
+}
+
+.pull-cloth::after {
+  content: '';
+  position: absolute;
+  inset: auto 5px -5px;
+  height: 1px;
+  background: var(--divider);
+}
+
+.cloth-dialog {
+  width: min(360px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+}
+
+.cloth-dialog::backdrop { background: #0004; }
+
+.cloth-dialog h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 18px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.cloth-dialog h2 span,
+.cloth-dialog p {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.cloth-dialog input {
+  display: block;
+  margin-top: 6px;
+  padding: 8px 10px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 16px;
+}
+
+.cloth-dialog p[role='status']:not(:empty) {
+  margin-top: 8px;
+  color: var(--danger);
+}
+
+.cloth-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.cloth-dialog button:disabled { opacity: 0.45; cursor: default; }
+
+.cloth-saves {
+  display: grid;
+  gap: 6px;
+  max-height: 48dvh;
+  padding: 4px;
+  margin: -4px;
+  overflow-y: auto;
+}
+
+.cloth-saves .button {
+  text-align: left;
+  height: auto;
+  padding-block: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#viewport canvas.pullable {
+  cursor: grab;
+}
+
+#viewport canvas.pulling {
+  cursor: grabbing;
+}
+
+/* 微调姿势时叠在画面上的关节点：圆点、角度弧线和文字接收指针，其余地方照常旋转画面 */
+.pose-handles {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  /* 触屏上拖关节时浏览器不滚动、缩放页面，否则会打断拖动。要写在最外层的 svg 上：里面的圆点、圆弧不支持 touch-action */
+  touch-action: none;
+}
+
+.pose-bone {
+  stroke: var(--focus);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.6;
+}
+
+.pose-dot {
+  fill: #fff;
+  stroke: var(--focus);
+  stroke-width: 2.5;
+}
+
+.pose-dot.active {
+  fill: var(--focus);
+  stroke: #fff;
+}
+
+/* 被躯干挡住：在身体后面 */
+.pose-bone.behind,
+.pose-dot.behind {
+  stroke-dasharray: 3 4;
+  opacity: 0.55;
+}
+
+/* 沿圆弧只转一个自由度。颜色按转轴（三维软件旋转环的惯例：X 红、Y 绿、Z 蓝） */
+.pose-arc {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pose-arc.axis-x {
+  color: #ff6166;
+}
+
+.pose-arc.axis-y {
+  color: #62c073;
+}
+
+.pose-arc.axis-z {
+  color: #52a8ff;
+}
+
+/* 整条活动范围 */
+.pose-arc .range {
+  stroke-width: 1.5;
+  opacity: 0.55;
+}
+
+.pose-arc .range.behind {
+  stroke-dasharray: 2 5;
+  opacity: 0.35;
+}
+
+/* 扭转的圆环：整圈，活动范围叠在上面 */
+.pose-arc .ring {
+  stroke-width: 1;
+  opacity: 0.25;
+}
+
+/* 拖着的点两侧可以拖的一截 */
+.pose-arc .grip {
+  stroke-width: 3.5;
+}
+
+.pose-arc .head {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* 深色描边：压在浅色的衣服上也看得清 */
+.pose-arc text {
+  pointer-events: visiblePainted;
+  cursor: grab;
+  fill: currentColor;
+  font-size: 12px;
+  font-weight: 600;
+  dominant-baseline: central;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.75);
+  stroke-width: 3px;
+}
+
+.pose-arc .pose-grab {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 24;
+  stroke-linecap: round;
+  pointer-events: visibleStroke;
+}
+
+.pose-grab {
+  fill: transparent;
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.pose-grab:active {
+  cursor: grabbing;
+}
+
+.webcam {
+  min-width: 0;
+  margin-right: auto;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-float);
+  line-height: 0;
+}
+
+/* 保持视频比例，窄屏只缩显示尺寸，不改变追踪坐标。 */
+.webcam canvas {
+  max-width: 100%;
+}
+
+/* ───────── 控制面板 ───────── */
+
+.panel {
+  container-type: inline-size;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.section:not([hidden]) ~ .section {
+  border-top: 1px solid var(--divider);
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 18px 20px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+/* 分区标题右侧的小字提示 */
+.section-hint,
+.hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.section-hint {
+  margin-left: auto;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 0 20px 20px;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 折叠组（关节微调、光照强度）：细边框卡片，标题与内容同在其中 */
+.foldout {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.foldout > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.foldout[open] > summary {
+  color: var(--text);
+}
+
+.foldout > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* 折叠指示：细 V 形，收起时朝右 */
+.foldout > summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-right: 1.5px solid var(--text-3);
+  border-bottom: 1.5px solid var(--text-3);
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.15s;
+}
+
+.foldout:not([open]) > summary::after {
+  transform: rotate(-45deg);
+}
+
+@media (hover: hover) {
+  .foldout > summary:hover::after {
+    border-color: var(--text);
+  }
+}
+
+.foldout > .section-body {
+  padding: 4px 12px 16px;
+}
+
+/* 标签在上、控件在下，标签长短不同的语言都排得下 */
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.row-label {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.inline {
+  display: flex;
+  gap: 8px;
+}
+
+.inline > .grow {
+  flex: 1;
+}
+
+/* 同一行里的分段选择（倒计时秒数）按文字宽度，余下宽度留给旁边的按钮 */
+.inline > .segmented button {
+  flex: none;
+  padding: 0 10px;
+}
+
+/* 摄像头出错的原因（无法开启、追踪出错），没有时不占位 */
+.camera-error {
+  margin: 0;
+  color: var(--danger);
+}
+
+.camera-error:empty {
+  display: none;
+}
+
+/* ───────── 按钮类 ───────── */
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.toggle:has(input:focus-visible) .toggle-track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.segmented {
+  display: flex;
+  height: var(--control-height);
+  padding: 3px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.segmented button {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.segmented button:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.segmented button[aria-pressed='true'] {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-control);
+}
+
+.segmented.locale-switch {
+  height: 32px;
+  font-size: 12px;
+}
+
+.locale-switch button {
+  flex: none;
+  padding: 0 10px;
+}
+
+.top-bar .select {
+  margin-left: auto;
+}
+
+.select {
+  height: 32px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background-color: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 13px center, right 9px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+
+.select:hover {
+  border-color: var(--border-hover);
+}
+
+/* 作用对象切换（手型作用于哪只手、微调哪根手指）：下划线页签，与「选值」的分段选择区分开 */
+.segmented.tabs {
+  height: 36px;
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.segmented.tabs button {
+  border-radius: 0;
+  background: none;
+}
+
+.segmented.tabs button[aria-pressed='true'] {
+  background: none;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.segmented.tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* 单次套用的预设用独立按钮，与分段选择区分。 */
+.chips {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), 1fr);
+  gap: 8px;
+}
+
+.chip {
+  height: var(--control-height);
+  min-width: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text-2);
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+
+@media (hover: hover) {
+  .chip:hover {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--border-hover);
+    color: var(--text);
+  }
+}
+
+.chip[aria-pressed='true'] {
+  background: var(--accent);
+  box-shadow: none;
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
+/* 色块：等宽排成一行；细内描边让接近面板色的浅色块也看得清，选中项外加一圈主题色环 */
+.swatches {
+  display: flex;
+  gap: 8px;
+}
+
+.swatch {
+  flex: 1;
+  height: 28px;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px #0000001a;
+  transition: box-shadow 0.12s;
+}
+
+.swatch[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px #0000001a, 0 0 0 2px var(--panel), 0 0 0 4px var(--accent);
+}
+
+/* 次要按钮：白底细边框；主按钮：主题色底 */
+.button {
+  height: var(--control-height);
+  padding: 0 12px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+
+@media (hover: hover) {
+  .button:hover {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--border-hover);
+  }
+}
+
+.button.primary {
+  background: var(--accent);
+  box-shadow: none;
+  color: var(--accent-ink);
+}
+
+@media (hover: hover) {
+  .button.primary:hover {
+    background: var(--accent-hover);
+    box-shadow: none;
+  }
+}
+
+/* 加载中：文字前一个转圈，禁用但保持原有配色（不是不可用，只是在等待）；--progress 为下载进度，按钮从左往右填充 */
+.button.loading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: progress;
+  background-image: linear-gradient(
+    to right,
+    color-mix(in srgb, currentColor 18%, transparent) var(--progress, 0%),
+    transparent var(--progress, 0%)
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.button.loading::before {
+  width: 14px;
+  height: 14px;
+}
+
+/* 转圈 */
+.button.loading::before,
+#loading::before {
+  content: '';
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 倒数中：可取消的计时状态 */
+.button.counting {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+.toolbar .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 11px;
+  box-shadow: none;
+}
+
+.button.tool {
+  background: transparent;
+  color: var(--text-2);
+}
+
+.toolbar .button.capture {
+  width: var(--control-height);
+  padding: 0;
+}
+
+.capture .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.button.tool:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.button[aria-pressed='true'],
+.button[aria-pressed='true']:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* ───────── 滑杆 ───────── */
+
+/* 同组滑杆共用标题、左提示、轨道、右提示四列。没有提示的列自动收起。 */
+:is(.section-body, .group):has(> .slider) {
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr) max-content;
+  column-gap: 0;
+}
+
+:is(.section-body, .group):has(> .slider) > * {
+  grid-column: 1 / -1;
+}
+
+.slider {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.slider > .row-label {
+  padding-right: 12px;
+}
+
+.slider-end {
+  font-size: 11px;
+  color: #808080;
+  text-align: center;
+}
+
+.row-label + .slider-end {
+  padding-right: 6px;
+}
+
+.slider-track + .slider-end {
+  padding-left: 6px;
+}
+
+.slider-track {
+  grid-column: 3;
+  display: flex;
+  position: relative;
+  --thumb: 14px;
+  --thumb-shadow: 0 0 0 1px #0003, 0 1px 2px #0001;
+  /* 原生圆钮中心只在扣除自身直径后的区间移动。 */
+  --center: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--fraction));
+}
+
+.slider-tip {
+  visibility: hidden;
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  left: var(--center);
+  transform: translateX(-50%);
+  bottom: calc(100% + 4px);
+  padding: 3px 7px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: 12px/16px var(--font-mono);
+}
+
+.slider-tip.below {
+  bottom: auto;
+  top: calc(100% + 4px);
+}
+
+input:active + .slider-tip {
+  visibility: visible;
+}
+
+/* 细轨道 + 白色圆钮，已填充段为主题色 */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  --track: linear-gradient(to right, var(--accent) var(--center), var(--border) var(--center));
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+input[type='range']::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  margin-top: calc((3px - var(--thumb)) / 2);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: var(--thumb-shadow);
+  transition: transform 0.1s;
+}
+
+input[type='range']::-moz-range-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: var(--thumb-shadow);
+}
+
+input[type='range']:active::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+/* 触屏：圆钮放大到手指能稳稳按住 */
+@media (pointer: coarse) {
+  .slider-track {
+    --thumb: 22px;
+  }
+
+  input[type='range'] {
+    height: 28px;
+  }
+}
+
+/* ───────── 开关 ───────── */
+
+.toggle {
+  /* 隐藏的 checkbox 以开关为定位容器：否则它挂在整页上，点击获得焦点时浏览器会滚动整页去显示它 */
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.toggle input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.toggle-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--border-hover);
+  transition: background 0.15s;
+}
+
+.toggle-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 2px #0002;
+  transition: transform 0.15s, background 0.15s;
+}
+
+.toggle input:checked + .toggle-track {
+  background: var(--accent);
+}
+
+.toggle input:checked + .toggle-track::after {
+  transform: translateX(12px);
+  background: #fff;
+}
+
+/* ───────── 倒计时定格 ───────── */
+
+.countdown {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 160px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.85);
+  text-shadow: 0 6px 30px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.countdown.tick {
+  animation: countdown-tick 1s ease-out;
+}
+
+@keyframes countdown-tick {
+  from {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  to {
+    transform: scale(0.9);
+    opacity: 0.25;
+  }
+}
+
+/* ───────── 光照盒子：房间里的灯，盒子里任意处拖动转动光源 ───────── */
+
+.light-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.light-box-canvas {
+  display: block;
+  width: 100%;
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--border);
+  /* 触屏上拖动只转灯，不滚动或缩放页面。 */
+  touch-action: none;
+  cursor: grab;
+}
+
+.light-box-canvas:active {
+  cursor: grabbing;
+}
+
+.light-box-readout {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+/* 竖屏的控制面板放在画布下方，留出独立的滚动区域。 */
+@media (orientation: portrait), (max-width: 620px) and (min-height: 441px), (max-width: 559px) {
+  #app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) 44%;
+  }
+
+  .panel {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .viewport-tools { inset: auto 12px 12px; }
+  .light-box { padding: 0 32px; }
+}
+
+@media (max-width: 740px) {
+  .top-bar { min-height: 48px; gap: 10px; padding: 0 12px; }
+  .select { font-size: 12px; padding-inline: 8px 24px; }
+  .locale-switch button { padding: 0 7px; }
+  .cloth-tools { top: 12px; right: 12px; }
+}
+
+/* 窄屏只显示可切换到的语言，为最长的场景名留出空间。 */
+@media (max-width: 440px) {
+  .top-bar { gap: 6px; padding: 0 8px; font-size: 12px; }
+  .wordmark { font-size: 15px; }
+  .locale-switch button[aria-pressed='true'] { display: none; }
+}
+
+@media (max-width: 360px) {
+  .top-bar { gap: 4px; }
+  .locale-switch button { padding-inline: 4px; }
+  .select { padding-inline: 6px 20px; }
+}
+
+@media (orientation: landscape) and (max-height: 440px) and (min-width: 560px) {
+  #app { grid-template-columns: minmax(0, 1fr) 280px; }
+  .top-bar { min-height: 42px; gap: 8px; padding: 0 10px; }
+  .viewport-tools { inset: auto 8px 8px; }
+}
+
+/* 日文服装名和指名长短差异大，先按文字分配宽度，较窄的面板允许折行。 */
+:lang(ja) .panel .segmented:not(.inline > *) button {
+  flex: 1 1 auto;
+  white-space: normal;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+
+:lang(ja) .chip {
+  white-space: normal;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+/* 横屏侧栏和窄手机共用紧凑的控件间距，留出空间显示长标签。 */
+@container (max-width: 330px) {
+  .section-head, .section > .section-body { padding-inline: 12px; }
+  .row-label { font-size: 12px; }
+  .slider > .row-label { padding-right: 8px; }
+  .chips { gap: 5px; }
+  .chip, .segmented button { padding-inline: 2px; font-size: 12px; }
+  .chip { white-space: normal; line-height: 1.15; }
+  .inline > .segmented button { padding-inline: 7px; }
+}
+
+/* 工具栏可用空间取决于画布宽度，横屏时还要扣去侧栏。 */
+@container (max-width: 470px) {
+  .toolbar .button { padding: 0 7px; gap: 4px; font-size: 12px; }
+  .toolbar-sep { margin: 0 2px; }
+}
+
+@container (max-width: 390px) {
+  .toolbar .button { padding: 0 5px; }
+  .toolbar .button:not(.capture) .icon { display: none; }
+}
+
+@container (max-width: 360px) {
+  .viewport-tools { inset-inline: 8px; }
+  .webcam:not([hidden]) + .toolbar .button { padding-inline: 3px; }
+}

@@ -1,0 +1,5 @@
+# Keep the hosted site's deployment workflow and operator notes out of release archives.
+/AGENTS.md export-ignore
+/CLAUDE.md export-ignore
+/.github export-ignore
+/scripts/verify-pages.mjs export-ignore

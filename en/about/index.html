@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>About HandRef · 3D Hand Poses and Clothing Folds</title>
+    <meta name="description" content="About HandRef, a free 3D reference for hand poses and clothing folds. Learn about the creator, privacy and credits." />
+    <link rel="canonical" href="https://handref.top/en/about/" />
+    <link rel="icon" href="/favicon.png" type="image/png" sizes="21x21" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="HandRef" />
+    <meta property="og:url" content="https://handref.top/en/about/" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content="About HandRef · 3D Hand Poses and Clothing Folds" />
+    <meta property="og:description" content="About HandRef, a free 3D reference for hand poses and clothing folds. Learn about the creator, privacy and credits." />
+    <meta property="og:image" content="https://handref.top/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="/src/about.css" />
+  </head>
+  <body>
+    <main class="about">
+      <nav class="about-nav">
+        <h1><a class="wordmark" href="/?lang=en">HandRef</a></h1>
+        <a href="/about/?lang=zh" lang="zh-CN" hreflang="zh-CN">中文</a>
+        <a href="/ja/about/?lang=ja" lang="ja" hreflang="ja">日本語</a>
+      </nav>
+      <article>
+        <p class="lead">HandRef is a 3D drawing reference tool I built with GPT. It lets you study hand poses and clothing folds from different angles. It’s completely free.</p>
+        <p class="about-link">Created by <a href="https://github.com/moayuisuda" rel="author">moayuisuda · GitHub</a></p>
+        <p class="about-link">If you want to learn music, try my site <a href="https://two-moons.site/">Two Moons · Music theory</a>.</p>
+        <p class="about-link">Join the <a href="https://qm.qq.com/q/LbsJMHKzKi">QQ discussion group</a> for creative tools.</p>
+
+        <h2>Privacy</h2>
+        <p>Hand tracking runs in your browser. Camera footage stays on your device. Your browser saves your poses and display settings locally.</p>
+
+        <section class="credits">
+          <h2>Credits and licenses</h2>
+          <ul>
+            <li>HandRef’s original code uses the <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License 2.0</a> with the <a href="https://commonsclause.com/">Commons Clause 1.0</a>. You may not sell HandRef, repackage it for resale, or charge for products or services whose value comes entirely or substantially from its functionality. Third-party models and datasets have separate terms.</li>
+            <li>The lower-body meshes use <a href="https://github.com/makehumancommunity/makehuman">MakeHuman</a> assets (CC0). Poses are adapted from the <a href="https://mocap.cs.cmu.edu/">CMU Motion Capture Database</a>.</li>
+            <li lang="en">The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.</li>
+            <li>Hand mesh from WebXR Input Profiles, generic-hand (MIT). Hand tracking uses Google MediaPipe Hand Landmarker (Apache 2.0).</li>
+            <li>Hand pose priors use InterHand2.6M (Moon et al., ECCV 2020, CC BY-NC 4.0) and FreiHAND (Zimmermann et al., ICCV 2019, research use only) for the thumb. The finger occlusion classifier also uses FreiHAND.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,24 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local settings and tools
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.claude/
+.netlify/
+.wrangler/
+.venv/
+__pycache__/
+*.pyc
+
+# External datasets and local benchmark inputs
+/bench/data
+/bench/occlusion/peace-order.json
+/test/data
+/hand-tracking*.json

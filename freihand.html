@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>HandRef · FreiHAND detection</title>
+    <link rel="stylesheet" href="/bench/tools.css" />
+  </head>
+  <body>
+    <p>Run MediaPipe on the FreiHAND evaluation images. Use the downloaded detections with <code>npm run bench-freihand</code> to score fitted poses.</p>
+    <pre id="out">Running…</pre>
+    <script type="module">
+      addEventListener('load', () => import('/bench/freihandDetect.ts'));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>HandRef · Hand tracking benchmark</title>
+    <link rel="stylesheet" href="/bench/tools.css" />
+  </head>
+  <body>
+    <p>Measure how closely MediaPipe and the hand fitter recover known poses from rendered images.</p>
+    <pre id="out">Running…</pre>
+    <!-- 页面加载完成后再开始（基准耗时数十秒，不阻塞页面的 load 事件） -->
+    <script type="module">
+      addEventListener('load', () => import('/bench/trackingBench.ts'));
+    </script>
+  </body>
+</html>

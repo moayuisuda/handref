@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>关于 HandRef · 在线 3D 手势与衣褶绘画参考</title>
+    <meta name="description" content="了解 HandRef 这款免费的 3D 手势与衣褶绘画参考工具、作者、隐私和素材来源。" />
+    <link rel="canonical" href="https://handref.top/about/" />
+    <link rel="icon" href="/favicon.png" type="image/png" sizes="21x21" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="HandRef" />
+    <meta property="og:url" content="https://handref.top/about/" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:title" content="关于 HandRef · 在线 3D 手势与衣褶绘画参考" />
+    <meta property="og:description" content="了解 HandRef 这款免费的 3D 手势与衣褶绘画参考工具、作者、隐私和素材来源。" />
+    <meta property="og:image" content="https://handref.top/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="/src/about.css" />
+  </head>
+  <body>
+    <main class="about">
+      <nav class="about-nav">
+        <h1><a class="wordmark" href="/?lang=zh">HandRef</a></h1>
+        <a href="/en/about/?lang=en" lang="en" hreflang="en">English</a>
+        <a href="/ja/about/?lang=ja" lang="ja" hreflang="ja">日本語</a>
+      </nav>
+      <article>
+        <p class="lead">HandRef 是一款我与 GPT 编写的 3D 绘画参考工具，让你从不同角度观察手势和衣褶。这是一款完全免费的软件。</p>
+        <p class="about-link">作者 <a href="https://github.com/moayuisuda" rel="author">moayuisuda · GitHub</a></p>
+        <p class="about-link">如果你想学习音乐，试试我的 <a href="https://two-moons.site/">Two Moons · 乐理学习站</a>。</p>
+        <p class="about-link">加入创作工具 <a href="https://qm.qq.com/q/LbsJMHKzKi">讨论群</a></p>
+
+        <h2>隐私</h2>
+        <p>手势识别在浏览器中完成，摄像头画面不会上传。姿势和显示设置保存在当前浏览器中。</p>
+
+        <section class="credits">
+          <h2>致谢与许可</h2>
+          <ul>
+            <li>HandRef 的原创代码采用 <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache 2.0</a> 许可，附加 <a href="https://commonsclause.com/">Commons Clause 1.0</a>。禁止销售 HandRef、套壳转卖，或对价值全部或主要来自 HandRef 功能的产品或服务收费。第三方模型和数据集各有使用条款。</li>
+            <li>下半身人台使用 <a href="https://github.com/makehumancommunity/makehuman">MakeHuman</a> 的 CC0 网格。下装动作参考 <a href="https://mocap.cs.cmu.edu/">卡内基梅隆大学动捕数据库</a>。</li>
+            <li lang="en">The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.</li>
+            <li>真人手模：WebXR Input Profiles 的 generic-hand（MIT 许可）。</li>
+            <li>手势识别：Google MediaPipe Hand Landmarker（Apache License 2.0）。</li>
+            <li>手势拟合所用的姿态先验学自 InterHand2.6M 数据集（CC BY-NC 4.0）：Gyeongsik Moon, Shoou-I Yu, He Wen, Takaaki Shiratori, Kyoung Mu Lee. <em>InterHand2.6M: A Dataset and Baseline for 3D Interacting Hand Pose Estimation from a Single RGB Image.</em> ECCV 2020.</li>
+            <li>拇指姿态先验和手指遮挡判断模型也使用了 FreiHAND 数据集（仅限研究用途）：Christian Zimmermann, Duygu Ceylan, Jimei Yang, Bryan Russell, Max Argus, Thomas Brox. <em>FreiHAND: A Dataset for Markerless Capture of Hand Pose and Shape from Single RGB Images.</em> ICCV 2019.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+  </body>
+</html>

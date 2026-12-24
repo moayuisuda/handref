@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script data-startup>
+      // 在入口模块之前处理下载错误。慢网只提供刷新按钮，仍等待原请求完成。
+      (() => {
+        const show = (failed) => {
+          const boot = document.getElementById('boot');
+          if (!boot) return;
+          const lang = document.documentElement.lang.split('-')[0];
+          const [message, label] = ({
+            zh: ['页面加载失败', '重新加载'],
+            ja: ['ページを読み込めませんでした', '再読み込み'],
+          })[lang] ?? ['Page failed to load', 'Reload'];
+          const retry = document.createElement('button');
+          retry.className = 'button';
+          retry.textContent = label;
+          retry.onclick = () => location.reload();
+          boot.parentElement.classList.toggle('failed', failed);
+          boot.replaceChildren(failed ? message + ' ' : '', retry);
+        };
+        const timer = setTimeout(() => show(false), 15000);
+        const onError = (event) => {
+          if (event.target !== window && !event.target.matches?.('script[type="module"], link[rel="modulepreload"]')) return;
+          clearTimeout(timer);
+          if (document.readyState === 'loading') document.addEventListener('readystatechange', () => show(true), { once: true });
+          else show(true);
+        };
+        window.addEventListener('error', onError, true);
+        window.addEventListener('handref:ready', () => {
+          clearTimeout(timer);
+          window.removeEventListener('error', onError, true);
+        }, { once: true });
+      })();
+    </script>
+    <!-- 以下为不执行脚本的搜索引擎、AI 爬虫与分享卡片所见的内容；界面语言切换后标题与 lang 由脚本改写（i18n.ts） -->
+    <title>HandRef · 手势与服装绘画参考</title>
+    <meta name="description" content="用 HandRef 调整 3D 手势，观察衬衫、百褶裙和西裤随动作产生的褶皱。支持摄像头手势跟踪、布料拉扯、下装风力、线稿与二分明暗，可导出 PNG，免费且无需注册。" />
+    <link rel="canonical" href="https://handref.top/" />
+    <link rel="icon" href="/favicon.png" type="image/png" sizes="21x21" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <noscript>
+      <style>
+        #viewport #loading { display: none; }
+        #viewport noscript { display: block; padding: 60px 24px 24px; }
+      </style>
+    </noscript>
+    <meta name="theme-color" content="#ffffff" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="HandRef" />
+    <meta property="og:url" content="https://handref.top/" />
+    <meta property="og:title" content="HandRef · 手势与服装绘画参考" />
+    <meta property="og:description" content="用 HandRef 调整 3D 手势，观察衬衫、百褶裙和西裤随动作产生的褶皱。支持摄像头手势跟踪、布料拉扯、下装风力、线稿与二分明暗，可导出 PNG，免费且无需注册。" />
+    <meta property="og:image" content="https://handref.top/og-image.png" />
+    <meta property="og:image:alt" content="HandRef 的 3D 手势模型和手型调节面板" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:locale:alternate" content="ja_JP" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "@id": "https://handref.top/#app",
+        "name": "HandRef",
+        "alternateName": "手与衣褶绘画参考",
+        "url": "https://handref.top/",
+        "description": "Free 3D drawing reference for hand poses and clothing folds. Adjust joints and lighting, pull fabric, apply wind to skirts and trousers, or use webcam hand tracking.",
+        "subjectOf": [
+          { "@type": "WebPage", "url": "https://handref.top/about/", "inLanguage": "zh-CN" },
+          { "@type": "WebPage", "url": "https://handref.top/en/about/", "inLanguage": "en" },
+          { "@type": "WebPage", "url": "https://handref.top/ja/about/", "inLanguage": "ja" }
+        ],
+        "applicationCategory": "DesignApplication",
+        "operatingSystem": "Any (modern web browser)",
+        "browserRequirements": "Requires WebGL; clothing folds require WebGPU; webcam tracking requires camera access",
+        "inLanguage": ["zh-CN", "en", "ja"],
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "featureList": [
+          "Men’s and women’s shirts, belted coats and down jackets with adjustable poses and fabric stiffness",
+          "Pleated skirts with adjustable length, long skirts and trousers with six poses and adjustable wind",
+          "Drag fabric to study tension folds and unbutton individual shirt buttons",
+          "16 hand pose presets with per-joint fine-tuning",
+          "Single or both hands, left or right",
+          "Realistic hands with adjustable boniness, ball-jointed doll (BJD) and planar block hand models",
+          "Realistic skin, two-value notan and line-art shading",
+          "Draggable key light with rim and ambient light, lighting presets",
+          "Palm, back, thumb-side and pinky-side views, adjustable focal length",
+          "Real-time webcam hand tracking processed locally in the browser, with timed freeze",
+          "PNG screenshot export"
+        ],
+        "image": "https://handref.top/og-image.png"
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <header class="top-bar">
+        <h1 class="wordmark" translate="no">HandRef</h1>
+        <a id="about-link" href="/about/">关于</a>
+      </header>
+      <main id="viewport" class="loading">
+        <noscript>
+          <p>HandRef 是免费的 3D 手势与衣褶绘画参考工具。请开启 JavaScript 使用交互模型，或查看<a href="/about/">关于 HandRef</a>。</p>
+          <p lang="en">HandRef is a free 3D reference for drawing hands and clothing folds. Enable JavaScript to pose the models or read <a href="/en/about/">About HandRef</a>.</p>
+          <p lang="ja">HandRef は手のポーズや服のしわを観察できる無料の作画資料ツールです。モデルを動かすには JavaScript を有効にしてください。<a href="/ja/about/?lang=ja">HandRef について</a></p>
+        </noscript>
+        <div id="loading" role="status"><span id="boot"></span></div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

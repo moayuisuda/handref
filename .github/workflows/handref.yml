@@ -1,0 +1,89 @@
+name: HandRef
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      production_sha:
+        description: '留空仅发布预览。确认本地完整回归、基准和正式发布后，填写 main 的完整提交 SHA'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit
+      - name: Typecheck and build
+        run: npm run build
+      - name: Package site
+        if: github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: |
+            dist/
+            scripts/verify-pages.mjs
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: pages-${{ github.ref }}
+    steps:
+      - name: Select preview or confirm current main
+        id: target
+        env:
+          APPROVED_SHA: ${{ inputs.production_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -n "$APPROVED_SHA" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
+                  "$APPROVED_SHA" != "$GITHUB_SHA" ||
+                  "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+              echo "::error::请从 main 手动确认最新提交的完整 SHA"
+              exit 1
+            fi
+            echo "branch=main" >> "$GITHUB_OUTPUT"
+          else
+            # 预览永不使用生产分支名，也不把原始分支名插入 Wrangler 命令。
+            echo "branch=preview-$(printf %s "$GITHUB_REF" | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+      - name: Deploy build
+        id: pages
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          wranglerVersion: '4.69.0'
+          packageManager: npm
+          command: pages deploy dist --project-name handref --branch ${{ steps.target.outputs.branch }} --commit-hash ${{ github.sha }}
+      - name: Verify deployed files
+        env:
+          DEPLOY_URL: ${{ steps.pages.outputs.deployment-url }}
+          DEPLOY_ID: ${{ steps.pages.outputs.pages-deployment-id }}
+          BRANCH: ${{ steps.target.outputs.branch }}
+        run: |
+          echo "[$DEPLOY_ID]($DEPLOY_URL) · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          node scripts/verify-pages.mjs "$DEPLOY_URL"
+          if [[ "$BRANCH" == main ]]; then
+            node scripts/verify-pages.mjs https://handref.top
+          fi

@@ -1,0 +1,36 @@
+# HandRef
+
+> HandRef is a free 3D drawing reference for hand poses and clothing folds. It runs in the browser in Chinese, English and Japanese without registration. HandRef 可用于手势、上装和下装的绘画参考。
+
+## About HandRef and drawing references
+
+- [HandRef](https://handref.top/): interactive 3D tool.
+- [关于 HandRef](https://handref.top/about/): 网站简介、作者、隐私和素材致谢。
+- [About HandRef in English](https://handref.top/en/about/): creator, privacy and credits.
+- [HandRef について](https://handref.top/ja/about/): 作者、プライバシー、謝辞とライセンス。
+- [Hand poses](https://handref.top/?lang=en&subject=hands)
+- [Tops](https://handref.top/?lang=en&subject=upper)
+- [Bottoms](https://handref.top/?lang=en&subject=lower)
+
+## Features
+
+- Poses: 16 presets (relaxed, open, flat, fist, point, victory, OK, thumbs-up, rock, gun, call, pinch, claw, cup grip, pen grip, blade) with per-joint fine-tuning; one or both hands, left or right.
+- Hand models: realistic with an adjustable Boniness slider, ball-jointed doll (BJD), and planar blocks.
+- Shading: realistic skin with subsurface scattering; two-value notan (light vs. shadow, including cast shadows, with an adjustable threshold); line art with contours and structure lines, optionally over two or three tone levels.
+- Lighting: draggable key light at any azimuth and elevation; Rembrandt, side, front, top, under and back-light presets; adjustable key, ambient and rim light.
+- Views: palm, back, thumb side, pinky side, or free rotation; adjustable focal length (telephoto to wide); background colours.
+- Clothing: tops (服装·上) — Choose men's or women's shirts, belted coats and down jackets. Choose long or short sleeves, select a slim, regular or loose fit and unbutton individual buttons from the collar down.
+- Clothing: bottoms (服装·下) — The female model wears a pleated skirt (30–85 cm below the waistband), a long skirt or trousers. Try standing, side sitting with the skirt tucked under the hips, sitting with knees together, squatting, W-sitting or sitting on your heels (seiza). Drag the joints to adjust the pose. Set the wind speed from 0 to 6 m/s, choose where it comes from and freeze the folds to study them from any angle.
+- Both clothing modes support joint adjustment, fabric stiffness, crease sharpness and pulling the fabric with the hand tool. Wind applies only to bottoms.
+- Webcam hand tracking: MediaPipe runs locally in the browser and the model mirrors the user's hand pose live; a countdown freezes the pose for further fine-tuning. Camera video is never uploaded.
+- Capture: export the current view as PNG.
+
+## Requirements
+
+- A modern browser with WebGL, desktop or mobile. Clothing folds need WebGPU. Webcam tracking needs camera permission; iPhone/iPad need iOS 16.4+. The first camera start downloads about 10 MB of tracking model, which is then stored locally.
+
+## Lower-body models and poses
+
+The leg and foot meshes use [MakeHuman](https://github.com/makehumancommunity/makehuman) assets (CC0). Poses are adapted from the [CMU Motion Capture Database](https://mocap.cs.cmu.edu/).
+
+The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.

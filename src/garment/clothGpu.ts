@@ -1,0 +1,171 @@
+import button from './shaders/button.wgsl?raw';
+import bend from './shaders/bend.wgsl?raw';
+import common from './shaders/common.wgsl?raw';
+import contactFind from './shaders/contactFind.wgsl?raw';
+import contactGeometry from './shaders/contactGeometry.wgsl?raw';
+import contactSolve from './shaders/contactSolve.wgsl?raw';
+import support from './shaders/support.wgsl?raw';
+import motion from './shaders/motion.wgsl?raw';
+import weave from './shaders/weave.wgsl?raw';
+import stretch from './shaders/stretch.wgsl?raw';
+
+/** 布料模拟在显卡上运行的程序（WebGPU 计算着色器，shaders/）：编译，按变量名绑定缓冲 */
+
+/** 每个点或边并行搜索邻格的线程数，调度和着色器共享。 */
+export const SEARCH_LANES = 4;
+
+/** 各着色器的入口与它用到的变量；绑定的编号取自着色器里的声明 */
+const PROGRAMS = [
+  {
+    code: common + support + motion,
+    kernels: {
+      predictMoves: ['params', 'x', 'velocity', 'led', 'moves', 'searched'],
+      holdFabric: ['params', 'x', 'previous', 'grip'],
+      pullFabric: ['params', 'x', 'velocity', 'grip'],
+      integrate: ['params', 'x', 'previous', 'velocity', 'anchor', 'carried', 'push', 'substep'],
+      constrain: ['params', 'x', 'previous', 'anchor', 'carried', 'anchorNormal', 'slide', 'plane', 'sweep', 'substep'],
+      updateVelocity: ['params', 'x', 'previous', 'velocity'],
+    },
+  },
+  {
+    code: common + stretch,
+    kernels: {
+      limitStretch: ['params', 'range', 'value', 'edges', 'edgeRest'],
+      solveStretch: ['params', 'range', 'value', 'edges', 'edgeRest'],
+      transport: ['range', 'value', 'edges', 'edgeRest', 'x'],
+      dampInternal: ['params', 'range', 'value', 'edges', 'edgeRest'],
+    },
+  },
+  {
+    code: common + button,
+    kernels: {
+      solveButtons: ['params', 'x', 'closures'],
+      releaseButtons: ['params', 'x', 'pulls', 'substep', 'velocity'],
+    },
+  },
+  { code: common + weave, kernels: { solveWeave: ['range', 'x', 'elements'] } },
+  { code: common + bend, kernels: { solveBends: ['params', 'range', 'x', 'hinges', 'hingeWeight'] } },
+  {
+    code: common + contactGeometry + `\nconst SEARCH_LANES = ${SEARCH_LANES}u;\n` + contactFind,
+    kernels: {
+      clearGrid: ['grid'],
+      clearCounts: ['counts'],
+      gridVertices: ['params', 'x', 'grid', 'flags'],
+      findCrowded: ['params', 'x', 'moves', 'restPosition', 'grid', 'flags'],
+      gridFaces: ['params', 'x', 'grid', 'balls', 'flags', 'faces'],
+      gridEdges: ['params', 'x', 'grid', 'balls', 'flags', 'edges'],
+      findCrossings: ['params', 'x', 'grid', 'balls', 'flags', 'faces', 'edges', 'counts', 'crossings'],
+      findFaceContacts: ['params', 'x', 'moves', 'grid', 'balls', 'flags', 'faces', 'contacts', 'counts'],
+      findEdgeContacts: ['params', 'x', 'moves', 'grid', 'balls', 'flags', 'edges', 'contacts', 'counts'],
+      limitCounts: ['contacts', 'counts', 'crossings'],
+    },
+  },
+  {
+    code: common + support + contactGeometry + contactSolve,
+    kernels: {
+      followDrag: ['params', 'x', 'velocity', 'led', 'carried'],
+      sweepDrag: ['x', 'previous', 'contacts', 'counts', 'sum', 'gapAtStart', 'separationAtStart', 'carried'],
+      limitDrag: ['params', 'x', 'previous', 'sum', 'carried'],
+      followAnchors: ['params', 'carried', 'led'],
+      measureStart: ['previous', 'contacts', 'counts', 'separationAtStart', 'gapAtStart'],
+      followTogether: ['separationAtStart', 'previous', 'contacts', 'counts', 'sum', 'led'],
+      applyTogether: ['params', 'sum', 'led', 'previous', 'substep'],
+      boundMoves: ['separationAtStart', 'led', 'contacts', 'counts', 'bound', 'touching'],
+      pushApart: ['params', 'x', 'led', 'gapAtStart', 'contacts', 'counts', 'sum', 'touching', 'restPosition'],
+      untangle: ['params', 'x', 'counts', 'sum', 'crossings', 'edges', 'faces', 'opposite'],
+      applyPushes: ['params', 'x', 'previous', 'led', 'sum', 'bound', 'searched', 'moves', 'substep'],
+      dampContacts: ['params', 'x', 'contacts', 'counts', 'sum', 'touching', 'velocity', 'restPosition'],
+      applyDamping: ['params', 'sum', 'velocity', 'bound'],
+    },
+  },
+] as const satisfies { code: string; kernels: Record<string, readonly string[]> }[];
+
+type KernelsOf<P> = P extends { kernels: infer K } ? keyof K : never;
+export type KernelName = KernelsOf<(typeof PROGRAMS)[number]>;
+
+interface Kernel {
+  pipeline: GPUComputePipeline;
+  bindings: { name: string; binding: number }[];
+}
+
+/** 一次派发：程序与绑好的缓冲 */
+export interface BoundKernel {
+  pipeline: GPUComputePipeline;
+  group: GPUBindGroup;
+}
+
+/** 分清浏览器没有提供适配器、设备创建失败和着色器编译失败。 */
+export class GpuOpenError extends Error {
+  constructor(readonly reason: 'adapter' | 'device' | 'pipeline', detail: string) {
+    super(detail);
+  }
+}
+
+// 标准模式优先。部分移动设备仅在兼容模式下提供适配器，沿用相同的布料计算管线。
+const REQUESTS: readonly (GPURequestAdapterOptions | undefined)[] = [
+  { powerPreference: 'high-performance' },
+  undefined,
+  { featureLevel: 'compatibility' },
+];
+
+async function requestDevice(gpu: GPU): Promise<GPUDevice> {
+  const attempts: string[] = [];
+  let reason: 'adapter' | 'device' = 'adapter';
+  for (const options of REQUESTS) {
+    const mode = options?.powerPreference ?? options?.featureLevel ?? 'default';
+    try {
+      const adapter = await (options ? gpu.requestAdapter(options) : gpu.requestAdapter());
+      if (adapter) {
+        reason = 'device';
+        return await adapter.requestDevice();
+      }
+      attempts.push(`${mode}: no adapter`);
+    } catch (error) {
+      attempts.push(`${mode}: ${String(error)}`);
+    }
+  }
+  throw new GpuOpenError(reason, attempts.join(' / '));
+}
+
+/** 显卡设备与编译好的程序，各件衣服共用 */
+export class ClothGpu {
+  private constructor(
+    readonly device: GPUDevice,
+    private readonly kernels: Map<string, Kernel>,
+  ) {}
+
+  static async open(gpu: GPU): Promise<ClothGpu> {
+    const device = await requestDevice(gpu);
+    try {
+      return await ClothGpu.compile(device);
+    } catch (error) {
+      device.destroy();
+      throw new GpuOpenError('pipeline', String(error));
+    }
+  }
+
+  private static async compile(device: GPUDevice): Promise<ClothGpu> {
+    const kernels = new Map<string, Kernel>();
+    await Promise.all(
+      PROGRAMS.flatMap(({ code, kernels: entries }) => {
+        const module = device.createShaderModule({ code });
+        const numbers = new Map(Array.from(code.matchAll(/@binding\((\d+)\) var<[^>]+> (\w+)/g), ([, binding, name]) => [name, Number(binding)]));
+        return Object.entries(entries).map(async ([entryPoint, names]) => {
+          const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } });
+          kernels.set(entryPoint, { pipeline, bindings: names.map((name: string) => ({ name, binding: numbers.get(name)! })) });
+        });
+      }),
+    );
+    return new ClothGpu(device, kernels);
+  }
+
+  /** 把缓冲按变量名绑到程序上 */
+  bind(name: KernelName, buffers: Record<string, GPUBuffer | GPUBufferBinding>): BoundKernel {
+    const { pipeline, bindings } = this.kernels.get(name)!;
+    const entries = bindings.map(({ name, binding }) => {
+      const buffer = buffers[name];
+      return { binding, resource: 'buffer' in buffer ? buffer : { buffer } };
+    });
+    return { pipeline, group: this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }) };
+  }
+}
