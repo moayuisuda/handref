@@ -1,5 +1,11 @@
 name: Desktop release
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      packages_only:
+        description: 'Build artifacts only, without creating a release draft'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +30,7 @@ jobs:
             target: win
             arch: x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,10 +42,14 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
+      - run: rustup update stable --no-self-update
+      - run: rustup default stable
+      - if: matrix.target == 'mac' && matrix.arch == 'x64'
+        run: rustup target add x86_64-apple-darwin
       - run: npm ci
       - run: npm ci --prefix desktop
       - run: npm run build
-      - run: npm --prefix desktop run package -- --${{ matrix.target }} --${{ matrix.arch }}
+      - run: npm --prefix desktop run package -- ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: handref-${{ matrix.target }}-${{ matrix.arch }}
@@ -49,6 +59,7 @@ jobs:
             desktop/out/*.exe
 
   draft:
+    if: ${{ !inputs.packages_only }}
     needs: package
     permissions:
       contents: write
@@ -65,9 +76,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          version=$(gh api "repos/$GH_REPO/contents/desktop/package.json?ref=$GITHUB_SHA" --jq '.content' | base64 -d | jq -er .version)
+          version=$(gh api "repos/$GH_REPO/contents/desktop/Cargo.toml?ref=$GITHUB_SHA" --jq '.content' | base64 -d | python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])')
           files=("HandRef-$version-mac-arm64.dmg" "HandRef-$version-mac-x64.dmg" "HandRef-$version-win-x64.exe")
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "v$version" --draft --target "$GITHUB_SHA" --title "HandRef $version" \
-            --notes "Offline desktop builds for macOS and Windows. Clothing requires a compatible WebGPU adapter. The macOS builds are ad hoc signed and not notarized. The Windows build is unsigned." \
+            --notes "HandRef uses the system WebView. Windows requires WebView2. Clothing requires WebGPU in a worker. Desktop saves from Electron 1.0 stay in that app. The macOS builds are ad hoc signed and not notarized. The Windows executable is unsigned." \
             "${files[@]}" SHA256SUMS

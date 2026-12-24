@@ -60,9 +60,8 @@ export class HandTracker {
     return this.stream !== null;
   }
 
-  /** 开启摄像头并开始检测。onProgress 报告手势模型的下载进度（0~1）；已加载过则直接为 1 */
-  async start(onProgress: (fraction: number) => void): Promise<void> {
-    if (this.running) return;
+  /** 只加载并自检识别模型，不请求摄像头权限。 */
+  async prepare(onProgress: (fraction: number) => void): Promise<void> {
     if (this.landmarker) onProgress(1);
     // 下载失败时清掉，下次重新下载
     this.loading ??= this.createLandmarker(onProgress).then(
@@ -72,10 +71,16 @@ export class HandTracker {
         throw error;
       },
     );
+    await this.loading;
+  }
+
+  /** 开启摄像头并开始检测。onProgress 报告手势模型的下载进度（0~1）；已加载过则直接为 1 */
+  async start(onProgress: (fraction: number) => void): Promise<void> {
+    if (this.running) return;
     // 模型加载（含 GPU 推理的初始化与自检）完成后才请求摄像头，两者不能并行：
     // iPhone Safari 上网站摄像头权限设为「允许」时，摄像头立即开始采集、与 GPU 初始化重叠，几秒后页面进程崩溃被重新载入；
     // 权限为「询问」时，采集要等用户点完授权弹窗才开始，不重叠就不出问题
-    await this.loading;
+    await this.prepare(onProgress);
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
       audio: false,

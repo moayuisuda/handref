@@ -35,7 +35,7 @@ export async function verifyPages(origin, root, acceptResponse) {
     }
   }
 
-  for (const file of ['index.html', '404.html', 'about/index.html', 'en/about/index.html', 'ja/about/index.html', 'favicon.png']) {
+  for (const file of ['index.html', '404.html', 'about/index.html', 'en/about/index.html', 'ja/about/index.html', 'favicon.png', 'favicon.ico', 'apple-touch-icon.png']) {
     if (!files.includes(file)) throw new Error(`dist/${file} missing`);
   }
   for (let i = 0; i < files.length; i += 6) {

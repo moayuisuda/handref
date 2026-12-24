@@ -23,6 +23,8 @@ export function publicFile(path: string): RemoteFile {
 /** 持久缓存只用于节省流量。拒绝站点存储或空间不足时仍走同一套下载和校验。 */
 async function withCache<T>(operation: (cache: Cache) => Promise<T>): Promise<T | undefined> {
   try {
+    // Cache Storage 只接受 HTTP(S) 请求，桌面端的自定义协议直接读取包内资源。
+    if (globalThis.location && !['http:', 'https:'].includes(location.protocol)) return;
     if (globalThis.caches) return await operation(await caches.open(IMMUTABLE_CACHE));
   } catch (error) {
     console.warn('HandRef cache unavailable', error);

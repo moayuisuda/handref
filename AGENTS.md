@@ -1,6 +1,6 @@
 # Working on HandRef
 
-HandRef is a Vite and TypeScript application. The browser and Electron app share the same build, models, shaders, and physics. Keep platform integration in `desktop/` and use the existing UI controls and locale tables.
+HandRef is a Vite and TypeScript application. The browser and Tauri app share the same build, models, shaders, and physics. Keep platform integration in `desktop/` and use the existing UI controls and locale tables.
 
 ## Development
 

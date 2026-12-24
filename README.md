@@ -1,4 +1,4 @@
-# <img src="public/apple-touch-icon.png" width="44" height="44" alt=""> HandRef
+# <img src="docs/images/handref.png" width="44" height="44" alt=""> HandRef
 
 HandRef is a drawing reference for hands and clothing that runs in a browser or offline on the desktop. Pose a hand, study how fabric settles around a joint, or freeze a moving scene and draw it from several angles.
 
@@ -44,9 +44,11 @@ Compatibility mode still uses WebGPU. If the browser exposes `navigator.gpu` but
 
 ## Offline desktop app
 
-The Electron app includes the same viewer, models, fonts, MediaPipe runtime, and WebGPU cloth worker as the web build. Hand posing, camera tracking, garment simulation, and saves work offline. Links to external sites open in your default browser. Clothing still requires a working WebGPU adapter.
+HandRef bundles the viewer, models, fonts, MediaPipe runtime, and cloth worker in a Tauri app. It runs offline using WKWebView on macOS or Edge WebView2 on Windows. Install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) before going offline if it is missing. Clothing requires WebGPU in a worker. On Mac, use a system with WebKit 26 or later. Hand posing works independently of WebGPU.
 
-From the repository root, after the initial `npm ci`:
+The desktop app keeps its own local saves. Poses saved on the website or in the previous Electron app remain in their original profiles. Switching to Tauri does not transfer them.
+
+Install stable Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. From the repository root, after the initial `npm ci`, run
 
 ```sh
 npm ci --prefix desktop
@@ -54,11 +56,11 @@ npm run build
 npm --prefix desktop start
 ```
 
-Rebuild after changing the web app. Run `npm --prefix desktop test` on a GPU-equipped desktop to check offline startup, MediaPipe detection on the bundled test image, garment motion, and saved poses. The test uses a temporary profile and stops before camera capture.
+Rebuild after changing the web app. Run `npm --prefix desktop test` on a GPU-equipped desktop to check startup, MediaPipe detection on a bundled image, garment motion, PNG export, and reopening a saved pose after a restart. The test uses a separate WebView profile and calls the model self-test directly without starting the camera.
 
 Run `npm --prefix desktop run package` to create a local build for the host platform in `desktop/out/`. Packaging requires internet access for the build tools. The macOS images are ad hoc signed and have no Apple notarization. The Windows portable executable is unsigned.
 
-Maintainers can run **Desktop release** from `main` in GitHub Actions. It builds Windows x64 and macOS for Apple silicon and Intel, then creates a draft release with SHA-256 checksums. Update the version in `desktop/package.json` and its lockfile before a new release. Review the packages on each platform before publishing the draft.
+Maintainers can run **Desktop release** from `main` in GitHub Actions. It builds Windows x64 and macOS for Apple silicon and Intel, then creates a draft release with SHA-256 checksums. Update the version in `desktop/Cargo.toml` and refresh `desktop/Cargo.lock` before a new release. Review the packages on each platform before publishing the draft.
 
 ## Build and verify
 
@@ -75,6 +77,7 @@ The build type-checks the application and writes a static site to `dist/`. Serve
 | `npm run typecheck:tools` | Strict TypeScript checks for tests, benchmarks, build scripts, and Vite configuration. The AssemblyScript kernel is compiled separately. |
 | `npm run test:tracking` | Landmark mapping, pose fitting, and hand controller regressions |
 | `npm run test:site` | Built pages, asset references, runtime files, and cache rules |
+| `npm --prefix desktop run icons -- --web` | Regenerate the browser, home screen, README, and desktop icons from `public/favicon.png` after installing desktop dependencies |
 | `npm run test:cloth` | Garment construction, multi-frame simulation, and worker behavior on a local GPU |
 | `npm test` | Full regression suite, including GPU tests |
 
@@ -104,7 +107,7 @@ Choose a method based on what you want to measure.
 | [src/torso](src/torso) · [src/garment](src/garment) | Body geometry, garment patterns, worker, and WebGPU solver |
 | [src/render](src/render) · [src/math](src/math) | Camera, lighting, shading, geometry, and fitting utilities |
 | [public](public) · [scripts](scripts) | Static assets, build tooling, and offline generation |
-| [desktop](desktop) | Electron entry point, offline resource serving, packaging, and GPU checks |
+| [desktop](desktop) | Tauri entry point, embedded resources, packaging, and GPU checks |
 | [test](test) · [bench](bench) | Regression tests, recording replay, evaluation tools, and experiments |
 
 ## License

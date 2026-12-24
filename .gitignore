@@ -25,4 +25,6 @@ __pycache__/
 
 # Desktop packaging
 /desktop/out/
-/desktop/icon.png
+/desktop/target/
+/desktop/gen/
+/desktop/icons/
