@@ -1,4 +1,4 @@
-# <img src="public/favicon.png" width="36" height="36" alt=""> HandRef
+# <img src="public/apple-touch-icon.png" width="44" height="44" alt=""> HandRef
 
 HandRef is a browser-based drawing reference for hands and clothing. Pose a hand, study how fabric settles around a joint, or freeze a moving scene and draw it from several angles.
 
