@@ -4,7 +4,7 @@ import { PNG } from 'pngjs';
 const source = PNG.sync.read(readFileSync('../public/favicon.png'));
 
 // Sample the original pixel grid directly. Filtered resizing adds intermediate shades.
-function png(size, extent = size) {
+function png(size, extent = size, options) {
   const image = new PNG({ width: size, height: size });
   image.data.fill(0);
   const inset = Math.floor((size - extent) / 2);
@@ -16,7 +16,7 @@ function png(size, extent = size) {
       image.data.writeUInt32BE(source.data.readUInt32BE(from), to);
     }
   }
-  return PNG.sync.write(image);
+  return PNG.sync.write(image, options);
 }
 
 // ICO directory entries point at the original PNG bytes. A zero dimension denotes 256.
@@ -50,7 +50,11 @@ function chunk(type, data) {
 const windows = ico([16, 32, 48, 64, 128, 256]);
 if (process.argv.includes('--web')) {
   writeFileSync('../public/favicon.ico', windows);
-  writeFileSync('../public/apple-touch-icon.png', png(180, 7 * source.width));
+  // Flatten home screen icons to RGB so the launcher can't fill transparent pixels.
+  const white = { colorType: 2, bgColor: { red: 255, green: 255, blue: 255 } };
+  writeFileSync('../public/apple-touch-icon.png', png(180, 7 * source.width, white));
+  // Keep the entire pixel art inside the maskable icon's 80% safe circle.
+  writeFileSync('../public/home-icon.png', png(512, 16 * source.width, white));
   writeFileSync('../docs/images/handref.png', png(176, 8 * source.width));
 }
 
