@@ -1,6 +1,7 @@
 {
   "name": "handref-desktop",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "postinstall": "npm run icons",

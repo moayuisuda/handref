@@ -35,6 +35,7 @@ export function trackingAssets(): Plugin {
       for (const [url, source] of files) this.emitFile({ type: 'asset', fileName: url.slice(1), source });
       const licenses = {
         'handref.txt': 'LICENSE',
+        'handref-notice.txt': 'NOTICE',
         'mediapipe.txt': `${vision}/LICENSE`,
         'mediapipe-notice.txt': `${vision}/NOTICE`,
         'three.txt': 'node_modules/three/LICENSE',

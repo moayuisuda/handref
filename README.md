@@ -112,8 +112,6 @@ Choose a method based on what you want to measure.
 
 ## License
 
-Copyright © 2026 moayuisuda. HandRef’s original code is available under the [Apache License 2.0 with the Commons Clause 1.0](LICENSE).
-
-You may use, modify, and share the code under these terms. You may not sell HandRef or charge for a product or service whose value comes entirely or substantially from HandRef’s functionality. This includes repackaged apps and paid access to hosted copies. You do not have to publish your changes. If you redistribute the software, retain the required notices, include the full license and Commons Clause, and identify modified files.
+Copyright © 2026 moayuisuda. HandRef’s original code is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
 
 Third-party libraries, models, and datasets have separate terms. InterHand2.6M restricts commercial use, and FreiHAND is for research only. The code license grants no additional rights to the bundled data or trained models. Review [models, datasets, and acknowledgments](docs/assets.md) before using or distributing them.

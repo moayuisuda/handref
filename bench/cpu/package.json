@@ -1,6 +1,6 @@
 {
   "name": "handref-cloth-pilot",
-  "license": "SEE LICENSE IN ../../LICENSE",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "scripts": {

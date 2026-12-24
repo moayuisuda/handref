@@ -2,7 +2,7 @@
   "name": "handref",
   "private": true,
   "version": "1.0.0",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Interactive 3D hand poses and cloth simulation for drawing reference.",
   "scripts": {
