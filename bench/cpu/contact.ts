@@ -154,15 +154,18 @@ function pushApart(x: usize, rest: usize, contacts: usize, count: i32, led: usiz
     const mass = f32x4(w(a), w(b), w(c), w(d)), weight = v128.load(weights);
     const total = sum4(f32x4.mul(mass, f32x4.mul(weight, weight)));
     if (total == 0) continue;
-    const movable = sum4(v128.and(f32x4.abs(weight), f32x4.gt(mass, f32x4.splat(0))));
+    // 与 contactSolve.wgsl 一致：仅在缝边可撑开的距离低于定点分辨率时衰减投影。
+    const movable = min<f32>(1, sum4(v128.and(f32x4.abs(weight), f32x4.gt(mass, f32x4.splat(0)))));
+    const mobility = movable * movable;
     let spacing = distance;
-    if (movable < 1) {
+    if (mobility < 1) {
       const ra = v128.load(rest + ia), rb = v128.load(rest + ib);
       const rc = v128.load(rest + ic), rd = v128.load(rest + id);
       const initial = edge ? edges(ra,rb,rc,rd,scratch) : face(ra,rb,rc,rd,scratch);
-      spacing = min(distance, initial) * (1 - movable * movable) + distance * (movable * movable);
+      spacing = min(distance, initial) * (1 - mobility) + distance * mobility;
     }
-    const depth = min(abs(w(before)) + recovery, spacing) - w(gap);
+    const response = min<f32>(1, mobility * distance * FIXED);
+    const depth = response * (min(abs(w(before)) + recovery, spacing) - w(gap));
     if (depth <= 0) continue;
     store<u8>(touched + i, 1);
     for (let k = 0; k < 4; k++) {

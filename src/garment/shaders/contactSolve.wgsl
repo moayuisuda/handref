@@ -173,15 +173,24 @@ fn separation(edgeEdge: bool, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> f32 {
   return triangleDistance(a, b, c, d);
 }
 
-// 腰头等固定缝边已把多层布压紧，不能把它们撑到自由布面的厚度。
 // 两侧的重心权重各自和为 1。可动权重合计不足 1，说明接触两侧都受固定点约束。
-fn contactSpacing(contact: Contact, inverseMass: vec4f, weight: vec4f) -> f32 {
-  let movable = dot(abs(weight), select(vec4f(0.0), vec4f(1.0), inverseMass > vec4f(0.0)));
-  if (movable >= 1.0) { return params.distance; }
+fn contactMobility(inverseMass: vec4f, weight: vec4f) -> f32 {
+  let movable = min(1.0, dot(abs(weight), select(vec4f(0.0), vec4f(1.0), inverseMass > vec4f(0.0))));
+  return movable * movable;
+}
+
+// 只剩一个权重为 t 的自由点时，位移和速度投影都要除以 t。缝边能多撑开的距离
+// 至多是 t² × 布层间距。仅当它不足一个定点单位时才衰减响应，避免放大舍入误差。
+fn contactResponse(mobility: f32) -> f32 {
+  return min(1.0, mobility * params.distance * FIXED);
+}
+
+// 腰头等固定缝边已把多层布压紧，不能把它们撑到自由布面的厚度。
+fn contactSpacing(contact: Contact, mobility: f32) -> f32 {
+  if (mobility == 1.0) { return params.distance; }
   let v = contact.v;
   let rest = separation(contact.edgeEdge, restPosition[v.x].xyz, restPosition[v.y].xyz, restPosition[v.z].xyz, restPosition[v.w].xyz);
-  // 推开位移会除以可动权重。用平方过渡，让缝边额外撑开的位移也随权重趋零。
-  return mix(min(params.distance, rest), params.distance, movable * movable);
+  return mix(min(params.distance, rest), params.distance, mobility);
 }
 
 // 每子步几遍：各接触并行推开、取平均，一处牵连好几个接触时一遍推不到位
@@ -213,13 +222,14 @@ fn pushContact(c: u32) {
   let overlap = max(dot(abs(gap.weight), mask) - 1.0, 0.0);
   // 解开的纽扣跟随里襟，在扣面与外襟接触时额外留出扣脚和扣面的空间。
   let button = dot(abs(gap.weight), max(-rest, vec4f(0.0)));
-  let spacing = contactSpacing(contact, w, gap.weight);
+  let mobility = contactMobility(w, gap.weight);
+  let spacing = contactSpacing(contact, mobility);
   let free = mix(spacing, params.placketGap + button, overlap);
   let limit = mix(spacing, params.compressedGap + button, overlap);
   // 布层受压时有弹性，压实后阻止相穿。每个子步限制回弹距离，防止给布注入过多能量。
   let recovery = abs(before.w) + params.recovery;
   let elastic = (free - gap.distance) * total / (total + params.compression * overlap);
-  let depth = min(recovery - gap.distance, max(limit - gap.distance, elastic));
+  let depth = contactResponse(mobility) * min(recovery - gap.distance, max(limit - gap.distance, elastic));
   if (depth <= 0.0) { return; }
   touching[c] = gap.weight;
   for (var k = 0u; k < 4u; k++) { if (w[k] > 0.0) { accumulate(v[k], gap.normal * (w[k] * gap.weight[k] * depth / total), FIXED); } }
@@ -314,6 +324,7 @@ fn dampContact(c: u32) {
     let slide = relative - n * impact;
     relative = n * impact + slide * min(1.0, params.friction * abs(impact) / max(length(slide), 1e-9));
   }
+  relative *= contactResponse(contactMobility(w, k));
   let total = dot(w, k * k);
   for (var i = 0u; i < 4u; i++) { if (w[i] > 0.0) { accumulate(v[i], -relative * (w[i] * k[i] / total), FIXED_SPEED); } }
 }

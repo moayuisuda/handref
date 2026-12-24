@@ -15,16 +15,10 @@
 @group(0) @binding(8) var<storage, read> sweep: array<vec4f>;
 /** 这是第几个子步（从 1 开始） */
 @group(0) @binding(9) var<uniform> substep: vec4u;
-@group(0) @binding(10) var<storage, read_write> moves: array<Move>;
-/** 查找接触时各点的位置 */
-@group(0) @binding(11) var<storage, read_write> searched: array<vec4f>;
 /** 袖头滑动的方向，只能从锚点往这个方向去；其余各点为 0 */
 @group(0) @binding(12) var<storage, read> slide: array<vec4f>;
 /** 风的加速度 */
 @group(0) @binding(13) var<storage, read> push: array<vec4f>;
-
-/** 各点每子步实际被带着走的位移，见 contactSolve.wgsl 的 followTogether */
-@group(0) @binding(14) var<storage, read> led: array<vec4f>;
 
 struct Grip {
   goal: vec3f,
@@ -160,16 +154,6 @@ fn constrain(@builtin(global_invocation_id) id: vec3u) {
     if (depth > 0.0) { p = rest(p, previous[i].xyz, m, depth, sweep[i].xyz / params.substeps); }
   }
   x[i] = vec4f(p, x[i].w);
-}
-
-@compute @workgroup_size(64)
-fn predictMoves(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x;
-  if (i >= params.vertexCount) { return; }
-  let together = led[i].xyz * params.searchInterval;
-  let own = velocity[i].xyz * params.h * params.searchInterval - together;
-  moves[i] = Move(together, own * min(1.0, params.travel / max(length(own), 1e-12)));
-  searched[i] = x[i];
 }
 
 @compute @workgroup_size(64)

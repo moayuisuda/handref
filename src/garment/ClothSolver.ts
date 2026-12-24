@@ -3,7 +3,7 @@ import { Vector3 } from 'three';
 import type { BodyShape } from '../torso/bodyShape';
 import { BOARD, outsideSeat, STOOL } from '../torso/stool';
 import { BodyContacts } from './BodyContacts';
-import { SEARCH_LANES, type BoundKernel, type ClothGpu, type KernelName } from './clothGpu';
+import { GRID_TABLE, gridBytes, SEARCH_LANES, type BoundKernel, type ClothGpu, type KernelName } from './clothGpu';
 import { NO_VERTEX, weaveElements, clothTopology, vertexInverseMass, type ClothPattern, type Edges, type Group, type Hinges } from './clothTopology';
 import type { Fabric } from './garments';
 import { GRIP_SPEED, MAX_SUBSTEPS, SUBSTEP, stepDuration } from './clothTime';
@@ -44,10 +44,6 @@ const UNTANGLE = 3e-4;
 /** 接触和穿插缓冲的基础容量 */
 const MIN_CONTACTS = 1 << 17;
 const MIN_CROSSINGS = 1 << 12;
-/** 空间哈希的桶数，与 contactFind.wgsl 的 TABLE 相同 */
-const GRID_TABLE = 16384;
-/** 链表头和最大半径各占一张表，顶点的半径恒为零，只需清空链表头。 */
-const GRID_HEADERS = 2 * GRID_TABLE;
 
 /**
  * 折痕锐度为 0、为 1 时的屈服角（弧度，相邻两个三角形之间），之间按对数过渡。
@@ -397,6 +393,12 @@ export class ClothSolver {
       if (grabbed) run(passes.holdFabric, 1);
       sweep(groups);
     };
+    const buildGrid = (enroll: BoundKernel, size: number) => {
+      run(passes.clearGrid, GRID_TABLE);
+      run(enroll, size);
+      run(passes.allocateGrid, GRID_TABLE);
+      run(passes.packGrid, size);
+    };
     const edgeCount = edges.length.length;
     const directional = typeof this.fabric.stretch === 'number' && (this.fabric.warpCompression ?? 1) !== 1;
     for (let s = 0; s < substeps; s++) {
@@ -409,17 +411,12 @@ export class ClothSolver {
           run(passes.followDrag, count);
           sweep(passes.transport);
         }
-        run(passes.predictMoves, count);
-        run(passes.clearCounts, 1);
-        run(passes.clearGrid, GRID_TABLE);
-        run(passes.gridVertices, count);
+        buildGrid(passes.gridVertices, count);
         run(passes.findCrowded, count);
-        run(passes.clearGrid, GRID_HEADERS);
-        run(passes.gridFaces, faceCount);
+        buildGrid(passes.gridFaces, faceCount);
         run(passes.findCrossings, SEARCH_LANES * edgeCount);
         run(passes.findFaceContacts, SEARCH_LANES * count);
-        run(passes.clearGrid, GRID_HEADERS);
-        run(passes.gridEdges, edgeCount);
+        buildGrid(passes.gridEdges, edgeCount);
         run(passes.findEdgeContacts, SEARCH_LANES * edgeCount);
         run(passes.limitCounts, 1);
       }
@@ -606,7 +603,7 @@ export class ClothSolver {
       edgeRest: this.buffer(edgeRest),
       hinges: this.buffer(hinges.vertices as Uint32Array<ArrayBuffer>),
       hingeWeight: this.buffer(hinges.weight as Float32Array<ArrayBuffer>),
-      grid: this.buffer((GRID_HEADERS + Math.max(count, faceCount, edgeCount)) * 4),
+      grid: this.buffer(gridBytes(Math.max(count, faceCount, edgeCount))),
       balls: this.buffer(Math.max(faceCount, edgeCount) * 16),
       flags: this.buffer(count * 4),
       separationAtStart: this.buffer(capacity * 4),
@@ -676,9 +673,9 @@ export class ClothSolver {
     return {
       buttons,
       release,
-      predictMoves: bind('predictMoves'),
-      clearCounts: bind('clearCounts'),
       clearGrid: bind('clearGrid'),
+      allocateGrid: bind('allocateGrid'),
+      packGrid: bind('packGrid'),
       gridVertices: bind('gridVertices'),
       findCrowded: bind('findCrowded'),
       gridFaces: bind('gridFaces'),

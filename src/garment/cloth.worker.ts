@@ -106,13 +106,19 @@ async function handle(data: ClothRequest): Promise<void> {
     const { mesh } = pattern;
     simulation?.cloth.dispose();
     const cloth = new ClothSimulation(opened, mesh, tunedFabric(spec, data.tuning), data.unbuttoned);
-    const restart = await cloth.prepareStanding(gravity);
+    // 首批物理计算提交后，利用等 GPU 回读的时间整理只依赖版型的显示数据。
+    const [restart, garment] = await Promise.all([
+      cloth.prepareStanding(gravity),
+      Promise.resolve().then(() => garmentOf(mesh, cloth)),
+    ]);
     if (gpu !== opened) return;
     simulation = { id: data.id, cloth, restart };
     const { frame, transfer } = frameOf(cloth);
     const restored = data.restore && cloth.restore(data.restore) ? frameOf(cloth) : undefined;
     if (restored) transfer.push(...restored.transfer);
-    post({ type: 'dressed', id: data.id, garment: garmentOf(mesh, cloth), frame, restored: restored?.frame }, transfer);
+    // 仅移交刚生成的数组。裁片和配件还会在下次穿衣时复用。
+    transfer.push(garment.index.buffer, garment.uv.buffer, garment.joints.buffer, garment.weights.buffer, garment.lineIds.buffer);
+    post({ type: 'dressed', id: data.id, garment, frame, restored: restored?.frame }, transfer);
     return;
   }
   // 换了衣服之后才到的上一件的帧：不模拟，只回应，主线程据此继续发下一帧

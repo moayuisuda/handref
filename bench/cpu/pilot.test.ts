@@ -14,14 +14,23 @@ import { torsoAnglesById } from '../../src/torso/presets';
 import { createFrames, torsoForwardKinematics } from '../../src/torso/skeleton';
 
 const dt = 1 / 60;
-async function read(device: GPUDevice, source: GPUBuffer, size = source.size) {
+
+/** 同一阶段的缓冲共用一次映射。解除映射前复制各段，快照不持有显存。 */
+async function readBatch(device: GPUDevice, sources: Buffers, sizes: Record<string, number> = {}) {
+  let size = 0;
+  const ranges = Object.entries(sources).map(([name, buffer]) => {
+    const start = size;
+    size += sizes[name] ?? buffer.size;
+    return { name, buffer, start, end: size };
+  });
   const out = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   try {
     const encoder = device.createCommandEncoder();
-    encoder.copyBufferToBuffer(source, 0, out, 0, size);
+    for (const { buffer, start, end } of ranges) encoder.copyBufferToBuffer(buffer, 0, out, start, end - start);
     device.queue.submit([encoder.finish()]);
     await out.mapAsync(GPUMapMode.READ);
-    return out.getMappedRange().slice(0);
+    const bytes = out.getMappedRange();
+    return Object.fromEntries(ranges.map(({ name, start, end }) => [name, bytes.slice(start, end)]));
   } finally {
     out.destroy();
   }
@@ -57,7 +66,7 @@ function reference(gpu: ClothGpu, buffers: Buffers, ranges: Ranges) {
   const applyPushes = ranges.substeps.map(substep => bind('applyPushes', { substep }));
   return {
     x, led, fabricResult, touching,
-    async run(contacts: number, steps: number, repeats = steps) {
+    submit(contacts: number, steps: number, repeats = steps) {
       const encoder = device.createCommandEncoder();
       for (let s = 0; s < repeats; s++) {
         encoder.copyBufferToBuffer(buffers.bound, 0, bound, 0, bound.size);
@@ -88,42 +97,47 @@ function reference(gpu: ClothGpu, buffers: Buffers, ranges: Ranges) {
         pass.end();
       }
       device.queue.submit([encoder.finish()]);
-      await device.queue.onSubmittedWorkDone();
     },
     dispose() { for (const buffer of [x, led, sum, bound, touching, fabricResult]) buffer.destroy(); },
   };
 }
 
 async function sample(gpu: ClothGpu, buffers: Buffers, ref: ReturnType<typeof reference>, frame: number) {
-  const download = (name: string, bytes?: number) => read(gpu.device, buffers[name], bytes);
-  const [count, crossings] = new Uint32Array(await download('counts'));
+  const { counts, ...data } = await readBatch(gpu.device, {
+    counts: buffers.counts, previous: buffers.previous, restPosition: buffers.restPosition,
+    moves: buffers.moves, searched: buffers.searched, carried: buffers.carried, params: buffers.params,
+    hinges: buffers.hinges, hingeWeight: buffers.hingeWeight, edges: buffers.edges, edgeRest: buffers.edgeRest,
+  });
+  const [count, crossings] = new Uint32Array(counts);
   expect(count).toBeGreaterThan(0);
   expect(count * 16).toBeLessThan(buffers.contacts.size);
-  const data: Record<string, ArrayBuffer> = {};
-  for (const key of ['previous', 'restPosition', 'moves', 'searched', 'carried', 'params', 'hinges', 'hingeWeight', 'edges', 'edgeRest']) data[key] = await download(key);
-  data.contacts = await download('contacts', count * 16);
   const module = new WebAssembly.Module(readFileSync('bench/cpu/node_modules/solver.wasm'));
   const steps = new Float32Array(data.params)[27];
   expect(steps).toBeGreaterThan(0);
   expect(mesh.overlap.length).toBe(0);
-  await ref.run(count, steps, 1);
-  const snapshot = { frame, ne: active(edges.groups), nh: active(hinges.groups), data, expected: await read(gpu.device, ref.x) };
+  // 接触数决定回读长度。复制排在重放之后，等待映射即可拿到完整结果。
+  ref.submit(count, steps, 1);
+  const result = await readBatch(gpu.device, {
+    contacts: buffers.contacts, separation: buffers.separationAtStart, gaps: buffers.gapAtStart,
+    x: ref.x, fabric: ref.fabricResult, led: ref.led, touching: ref.touching,
+  }, { contacts: count * 16, separation: count * 4, gaps: count * 16, touching: count * 16 });
+  data.contacts = result.contacts;
+  const snapshot = { frame, ne: active(edges.groups), nh: active(hinges.groups), data, expected: result.x };
   const cpuRun = cpu(module, snapshot);
   cpuRun.fabric();
   const initial = cpuRun.x.slice();
   cpuRun.measure();
   cpuRun.follow(0);
   cpuRun.push();
-  const gpuLed = await read(gpu.device, ref.led);
   const deviations = {
-    fabric: error(initial, await read(gpu.device, ref.fabricResult)),
+    fabric: error(initial, result.fabric),
     position: error(cpuRun.x, snapshot.expected),
-    led: Math.max(...[0, 1, 2].map(i => error(cpuRun.led, gpuLed, 4, i))),
-    separation: error(cpuRun.distance, await download('separationAtStart', count * 4)),
-    signedGap: error(cpuRun.gaps, await download('gapAtStart', count * 16), 4, 3),
+    led: Math.max(...[0, 1, 2].map(i => error(cpuRun.led, result.led, 4, i))),
+    separation: error(cpuRun.distance, result.separation),
+    signedGap: error(cpuRun.gaps, result.gaps, 4, 3),
   };
   const compressed = cpuRun.touched.reduce((s, n) => s + n, 0);
-  const weights = new Float32Array(await read(gpu.device, ref.touching, count * 16));
+  const weights = new Float32Array(result.touching);
   const mask = new Uint8Array(count);
   for (let i = 0; i < weights.length; i += 4) if (weights[i] || weights[i+1] || weights[i+2] || weights[i+3]) mask[i / 4] = 1;
   const mismatch = mask.reduce((sum, flag, i) => sum + Number(flag !== cpuRun.touched[i]), 0);
@@ -137,7 +151,8 @@ async function sample(gpu: ClothGpu, buffers: Buffers, ref: ReturnType<typeof re
   for (let run = -warmup; run < samples; run++) {
     const { elapsed, pushing } = timeFrame(cpuRun);
     const end = performance.now();
-    await ref.run(count, steps);
+    ref.submit(count, steps);
+    await gpu.device.queue.onSubmittedWorkDone();
     const done = performance.now();
     if (run < 0) continue;
     totals.push(elapsed);

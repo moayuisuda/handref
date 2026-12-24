@@ -38,4 +38,6 @@ Compilation, allocation, and downloading snapshots are outside the replay timing
 
 The capture test requires identical compressed-contact masks and a maximum component error below 0.00001 m. A failed check stops the run before it writes new snapshots. A previous offline report may still exist.
 
-On an Apple M3, the side-seated snapshot at frame 44 reproduced a 0.0000344 m position difference after eight separation passes. The compression masks matched. The largest discrepancy occurred next to pinned vertices where the only movable vertex had a contact weight of about 0.000045. The first four passes stayed below 0.0000003 m. The two backends can diverge in this case, so numerical agreement remains an open issue.
+At a pinned seam, a single free vertex with a small contact weight can amplify rounding errors. For a total free weight of `t` below one, the seam can open by at most `t² × layer spacing`. Both solvers attenuate the response only when this bound falls below one fixed-point displacement unit (10 nm).
+
+On an Apple M3, replaying the same side-seated input from frame 44 reduced the maximum position difference from 0.0344 mm to 0.00020 mm after eight separation passes. The compression masks matched. A fresh run captures new inputs as the simulation advances, so the error can differ from this fixed-input comparison.

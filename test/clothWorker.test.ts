@@ -9,16 +9,18 @@ afterEach(() => {
 
 /** 走实际 Worker 消息队列，显卡申请由各用例控制。 */
 async function worker(requestAdapter?: () => Promise<unknown>) {
-  const postMessage = vi.fn<(response: ClothResponse) => void>();
+  const receive = vi.fn<(response: ClothResponse) => void>();
+  // 移交缓冲后，Worker 端的原数组会失效。再次穿同款可检出误移交的版型缓存。
+  const postMessage = (response: ClothResponse, transfer: Transferable[]) => receive(structuredClone(response, { transfer }));
   const scope = { isSecureContext: true, postMessage, onmessage: null as null | ((e: { data: ClothRequest }) => void) };
   vi.stubGlobal('self', scope);
   vi.stubGlobal('navigator', { gpu: requestAdapter && { requestAdapter } });
   await import('../src/garment/cloth.worker');
   return async (id: number, kind: 'shirt' | 'pleated' = 'shirt') => {
-    postMessage.mockClear();
+    receive.mockClear();
     scope.onmessage!({ data: { type: 'dress', id, kind, upperFigure: 'female', fit: 'regular', sleeve: 'long', pleatedLength: null, tuning: defaultTuning(kind), unbuttoned: 0 } });
-    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1), { timeout: 15000 });
-    return postMessage.mock.calls[0][0];
+    await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(1), { timeout: 15000 });
+    return receive.mock.calls[0][0];
   };
 }
 

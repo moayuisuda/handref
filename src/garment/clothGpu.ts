@@ -11,15 +11,20 @@ import stretch from './shaders/stretch.wgsl?raw';
 
 /** 布料模拟在显卡上运行的程序（WebGPU 计算着色器，shaders/）：编译，按变量名绑定缓冲 */
 
-/** 每个点或边并行搜索邻格的线程数，调度和着色器共享。 */
-export const SEARCH_LANES = 4;
+/** 每个点或边分摊桶内图元的线程数，调度和着色器共享。 */
+export const SEARCH_LANES = 16;
+export const GRID_TABLE = 16384;
+
+/** 对应 contactFind.wgsl 的 Grid，含一个分配计数器，Bucket 与 Entry 各占三个 u32。 */
+export function gridBytes(capacity: number): number {
+  return Uint32Array.BYTES_PER_ELEMENT * (1 + 3 * GRID_TABLE + 3 * capacity);
+}
 
 /** 各着色器的入口与它用到的变量；绑定的编号取自着色器里的声明 */
 const PROGRAMS = [
   {
     code: common + support + motion,
     kernels: {
-      predictMoves: ['params', 'x', 'velocity', 'led', 'moves', 'searched'],
       holdFabric: ['params', 'x', 'previous', 'grip'],
       pullFabric: ['params', 'x', 'velocity', 'grip'],
       integrate: ['params', 'x', 'previous', 'velocity', 'anchor', 'carried', 'push', 'substep'],
@@ -46,11 +51,12 @@ const PROGRAMS = [
   { code: common + weave, kernels: { solveWeave: ['range', 'x', 'elements'] } },
   { code: common + bend, kernels: { solveBends: ['params', 'range', 'x', 'hinges', 'hingeWeight'] } },
   {
-    code: common + contactGeometry + `\nconst SEARCH_LANES = ${SEARCH_LANES}u;\n` + contactFind,
+    code: common + contactGeometry + `\nconst TABLE = ${GRID_TABLE}u;\nconst SEARCH_LANES = ${SEARCH_LANES}u;\n` + contactFind,
     kernels: {
       clearGrid: ['grid'],
-      clearCounts: ['counts'],
-      gridVertices: ['params', 'x', 'grid', 'flags'],
+      allocateGrid: ['grid'],
+      packGrid: ['grid'],
+      gridVertices: ['params', 'x', 'grid', 'flags', 'counts', 'velocity', 'led', 'moves', 'searched'],
       findCrowded: ['params', 'x', 'moves', 'restPosition', 'grid', 'flags'],
       gridFaces: ['params', 'x', 'grid', 'balls', 'flags', 'faces'],
       gridEdges: ['params', 'x', 'grid', 'balls', 'flags', 'edges'],
