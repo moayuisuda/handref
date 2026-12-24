@@ -1,6 +1,6 @@
 # <img src="public/apple-touch-icon.png" width="44" height="44" alt=""> HandRef
 
-HandRef is a browser-based drawing reference for hands and clothing. Pose a hand, study how fabric settles around a joint, or freeze a moving scene and draw it from several angles.
+HandRef is a drawing reference for hands and clothing that runs in a browser or offline on the desktop. Pose a hand, study how fabric settles around a joint, or freeze a moving scene and draw it from several angles.
 
 [Open HandRef](https://handref.top/) · [Evaluation guide](bench/README.md) · [Models and datasets](docs/assets.md)
 
@@ -14,7 +14,7 @@ HandRef is a browser-based drawing reference for hands and clothing. Pose a hand
 | Upper body | Fit a shirt, belted coat, or down jacket. Change the shirt fit, switch sleeve length, and undo individual buttons. |
 | Lower body | Study a pleated skirt, long skirt, or trousers while standing, sitting, squatting, or kneeling. Adjust the pleated skirt length and wind. |
 
-Orbit the model, move the light, and compare shaded, two-tone, and line art views. Drag fabric directly, let it settle, and save named garment poses in the browser. Clearing site data removes those saves.
+Orbit the model, move the light, and compare shaded, two-tone, and line art views. Drag fabric directly, let it settle, and save named garment poses locally. The browser and desktop app keep separate saves. Clearing site data removes the corresponding saves.
 
 <p>
   <img src="docs/images/shirt.png" width="49%" alt="Shirt fit, sleeve length, and buttons">
@@ -41,6 +41,24 @@ The app includes the models and precomputed fitting data it needs. Running it re
 | Garment simulation | A WebGPU adapter available to a worker. HandRef tries high-performance, default, and compatibility adapters in turn. |
 
 Compatibility mode still uses WebGPU. If the browser exposes `navigator.gpu` but returns no adapter, clothing is unavailable. Hand posing remains usable.
+
+## Offline desktop app
+
+The Electron app includes the same viewer, models, fonts, MediaPipe runtime, and WebGPU cloth worker as the web build. Hand posing, camera tracking, garment simulation, and saves work offline. Links to external sites open in your default browser. Clothing still requires a working WebGPU adapter.
+
+From the repository root, after the initial `npm ci`:
+
+```sh
+npm ci --prefix desktop
+npm run build
+npm --prefix desktop start
+```
+
+Rebuild after changing the web app. Run `npm --prefix desktop test` on a GPU-equipped desktop to check offline startup, MediaPipe detection on the bundled test image, garment motion, and saved poses. The test uses a temporary profile and stops before camera capture.
+
+Run `npm --prefix desktop run package` to create a local build for the host platform in `desktop/out/`. Packaging requires internet access for the build tools. The macOS images are ad hoc signed and have no Apple notarization. The Windows portable executable is unsigned.
+
+Maintainers can run **Desktop release** from `main` in GitHub Actions. It builds Windows x64 and macOS for Apple silicon and Intel, then creates a draft release with SHA-256 checksums. Update the version in `desktop/package.json` and its lockfile before a new release. Review the packages on each platform before publishing the draft.
 
 ## Build and verify
 
@@ -86,6 +104,7 @@ Choose a method based on what you want to measure.
 | [src/torso](src/torso) · [src/garment](src/garment) | Body geometry, garment patterns, worker, and WebGPU solver |
 | [src/render](src/render) · [src/math](src/math) | Camera, lighting, shading, geometry, and fitting utilities |
 | [public](public) · [scripts](scripts) | Static assets, build tooling, and offline generation |
+| [desktop](desktop) | Electron entry point, offline resource serving, packaging, and GPU checks |
 | [test](test) · [bench](bench) | Regression tests, recording replay, evaluation tools, and experiments |
 
 ## License

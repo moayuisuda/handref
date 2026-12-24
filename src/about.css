@@ -70,23 +70,6 @@ body {
   color: var(--text);
 }
 
-.notice {
-  max-width: 540px;
-  padding-top: clamp(48px, 18vh, 160px);
-  font-size: 16px;
-  line-height: 1.85;
-  text-wrap: balance;
-}
-
-.notice .lead {
-  font-size: clamp(16px, 4.6vw, 21px);
-  font-weight: 600;
-}
-
-.notice span {
-  white-space: nowrap;
-}
-
 .about-link {
   margin: 6px 0;
   font-size: 14px;
@@ -109,6 +92,5 @@ body {
 
 @media (max-width: 540px) {
   .about { padding: 16px 20px 40px; }
-  .notice { padding-top: 12vh; }
   .about-nav { padding-bottom: 16px; margin-bottom: 24px; }
 }

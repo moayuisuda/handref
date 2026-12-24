@@ -1,0 +1,73 @@
+name: Desktop release
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: mac
+            arch: arm64
+          - runner: macos-15
+            target: mac
+            arch: x64
+          - runner: windows-2025
+            target: win
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix desktop
+      - run: npm run build
+      - run: npm --prefix desktop run package -- --${{ matrix.target }} --${{ matrix.arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: handref-${{ matrix.target }}-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            desktop/out/*.dmg
+            desktop/out/*.exe
+
+  draft:
+    needs: package
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: handref-*
+          merge-multiple: true
+      - name: Prepare a draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          version=$(gh api "repos/$GH_REPO/contents/desktop/package.json?ref=$GITHUB_SHA" --jq '.content' | base64 -d | jq -er .version)
+          files=("HandRef-$version-mac-arm64.dmg" "HandRef-$version-mac-x64.dmg" "HandRef-$version-win-x64.exe")
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "HandRef $version" \
+            --notes "Offline desktop builds for macOS and Windows. Clothing requires a compatible WebGPU adapter. The macOS builds are ad hoc signed and not notarized. The Windows build is unsigned." \
+            "${files[@]}" SHA256SUMS

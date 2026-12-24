@@ -22,3 +22,7 @@ __pycache__/
 /bench/occlusion/peace-order.json
 /test/data
 /hand-tracking*.json
+
+# Desktop packaging
+/desktop/out/
+/desktop/icon.png

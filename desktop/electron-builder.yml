@@ -1,0 +1,28 @@
+appId: top.handref.desktop
+artifactName: HandRef-${version}-${os}-${arch}.${ext}
+directories:
+  output: out
+icon: icon.png
+files:
+  - main.mjs
+  - site.mjs
+extraResources:
+  - from: ../dist
+    to: site
+    filter:
+      - index.html
+      - "**/about/index.html"
+      - assets/**
+      - models/**
+      - licenses/**
+      - favicon.png
+      - apple-touch-icon.png
+mac:
+  target: dmg
+  identity: "-"
+  entitlements: entitlements.plist
+  category: public.app-category.graphics-design
+  extendInfo:
+    NSCameraUsageDescription: HandRef uses your camera to track hand poses locally on this Mac.
+win:
+  target: portable

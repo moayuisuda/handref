@@ -1,4 +1,4 @@
-// 各语言入口由 Vite 按文案表生成。语言选择只跟随当前链接，公告页不注入脚本。
+// 各语言入口由 Vite 按文案表生成。语言选择只跟随当前链接。
 (() => {
   const url = new URL(location.href);
   const links = [...document.querySelectorAll('link[rel="alternate"][hreflang]')];

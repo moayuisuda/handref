@@ -78,7 +78,7 @@ export default defineConfig({
   build: {
     sourcemap: false,
     rolldownOptions: {
-      input: [...localizedPages, 'notice/index.html'],
+      input: localizedPages,
       output: {
         codeSplitting: {
           groups: [

@@ -1,0 +1,20 @@
+{
+  "name": "handref-desktop",
+  "productName": "HandRef",
+  "version": "1.0.0",
+  "description": "Offline hand poses and cloth simulation for drawing reference",
+  "author": "moayuisuda",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "package": "node icon.mjs && electron-builder --publish never",
+    "test": "electron smoke.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "pngjs": "7.0.0"
+  }
+}

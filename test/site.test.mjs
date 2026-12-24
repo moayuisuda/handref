@@ -28,7 +28,7 @@ it('整站构建可独立加载模型、运行库、布料 Worker 与字体，�
   for (const [name, bytes] of files) {
     if (!/\.(css|js|html)$/.test(name)) continue;
     const text = bytes.toString();
-    expect(text).not.toMatch(/xget-5sd\.pages\.dev|handref-183\.netlify\.app/);
+    expect(text).not.toMatch(/\b[\w-]+\.(?:pages\.dev|netlify\.app)\b/);
     if (name.endsWith('.css')) {
       for (const [, url] of text.matchAll(/url\(([^)]+\.woff2)\)/g)) expect(files.has(url)).toBe(true);
     }
@@ -74,7 +74,6 @@ it('构建后的首页和关于页按浏览器语言或显式选择切换，保�
       expect(redirects).toEqual(href === expected ? [] : [expected]);
     }
   }
-  expect(files.get('/notice/index.html').toString()).not.toContain('navigator.language');
 });
 
 it('首页静态依赖不包含摄像头识别库，开启摄像头时仍有单独的动态入口', () => {
