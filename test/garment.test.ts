@@ -1298,6 +1298,15 @@ describe('上衣的布料模拟', () => {
     });
   }, 60000);
 
+  it.each(UPPER_FIGURES)('软料标准衬衫的袖子调短后，袖头上方堆的布比长袖少（%s）', async (figure) => {
+    const spec = garmentSpec('shirt', 'regular', figure);
+    const fabric = tunedFabric(spec, { stiffness: STIFFNESS_RANGE.min, sharpness: spec.fabric.sharpness });
+    const gravity = new Vector3(0, -9.8, 0);
+    const long = await sleeveFolds(spec, gravity, fabric);
+    const shorter = await sleeveFolds(sizedGarment(spec, null, 1.85) as TopSpec, gravity, fabric);
+    shorter.forEach(({ lower }, i) => expect(lower, SIDES[i]).toBeLessThan(long[i].lower));
+  }, 60000);
+
   it('女款标准衬衫解开领扣、调软后，前臂的堆褶仍集中在靠袖头的三分之一', async () => {
     const spec = garmentSpec('shirt', 'regular', 'female');
     const fabric = tunedFabric(spec, { stiffness: 2 ** -1.1, sharpness: 0.8 });

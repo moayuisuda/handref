@@ -508,19 +508,24 @@ const CUFF_FROM = 1.5;
 /** 到上臂的这个位置为止是直筒的短袖，再长才向手腕收细 */
 const STRAIGHT_TO = 0.75;
 
-/** 裁短衬衫的袖子。袖山、袖肥不变，不收进袖头的袖口没有收量，也无需屈肘余量 */
+/** 袖口离开手腕到这里，屈肘余量减到 0：袖头扣在小臂上不会下滑，余量不减就全堆在它上方；屈肘时短袖口往上滑一点即可，不必够到手腕 */
+const SLACK_FROM = 1.9;
+
+/** 裁短衬衫的袖子。袖山、袖肥不变，不收进袖头的袖口没有收量 */
 function resizeSleeve(base: TopSpec, arm: number): TopSpec {
   const full = base.sleeve;
   if (!full || arm >= SLEEVE_LENGTH.max) return base;
   if (arm <= SLEEVE_LENGTH.min) return { ...base, sleeve: null };
-  const taper = Math.max(0, (arm - STRAIGHT_TO) / (SLEEVE_LENGTH.max - STRAIGHT_TO));
+  /** 从 from 的 0 到最长的 1 */
+  const towardFull = (from: number) => Math.max(0, (arm - from) / (SLEEVE_LENGTH.max - from));
   return {
     ...base,
     sleeve: {
       ...full,
-      end: full.bicep + (full.end - full.bicep) * taper,
+      end: full.bicep + (full.end - full.bicep) * towardFull(STRAIGHT_TO),
       reach: { arm, beyond: 0 },
-      ...(arm < CUFF_FROM && { band: 0, cuffEase: 0, slack: 0 }),
+      slack: full.slack * towardFull(SLACK_FROM),
+      ...(arm < CUFF_FROM && { band: 0, cuffEase: 0 }),
     },
   };
 }
