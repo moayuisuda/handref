@@ -1,6 +1,6 @@
 import { bisect } from '../math/bisect';
 import type { Measure, Paper, PaperLine as Line } from './draft';
-import type { TopSpec } from './garments';
+import type { SleeveSpec, TopSpec } from './garments';
 
 type XY = [number, number];
 
@@ -51,8 +51,7 @@ function bezier(a: XY, b: XY, c: XY, d: XY) {
 }
 
 /** 一片袖。按前后袖窿总长反求袖山高，肩点按前袖窿长分配，不强置在袖山中心。 */
-function sleevePaper(spec: TopSpec, measure: Measure, front: number, back: number, yoke: number) {
-  const { bicep, end, slack, cuffEase } = spec.sleeve;
+function sleevePaper({ bicep, end, slack, cuffEase }: SleeveSpec, measure: Measure, front: number, back: number, yoke: number) {
   // 短袖按成衣围度直接收边。长袖另加缝入袖头的收量，收进去的布随重力和屈肘起褶。
   const half = Math.PI * bicep, opening = Math.PI * end + cuffEase / 2;
   const length = measure('underarm-L') + slack;
@@ -104,7 +103,7 @@ export function shirtPattern(spec: TopSpec, block: ShirtBlock, measure: Measure)
   // 育克高度参数沿着肩部曲面，后片留出肩胛到腋下的背长。
   const yokeHeight = spec.yoke! - spec.hem + 0.037;
   const rear = bezier([back, pit], [yoke - 0.008, pit], [yoke - 0.014, yokeHeight - 0.06], [yoke, yokeHeight]);
-  const sleeve = sleevePaper(spec, measure, scye.length, rear.length, measure('armhole-yoke-L'));
+  const sleeve = spec.sleeve && sleevePaper(spec.sleeve, measure, scye.length, rear.length, measure('armhole-yoke-L'));
   const pieces = new Map<string, Paper>();
   const rearPanel: Paper = {
     'hem-back': hemline(-hem, 2 * hem, Math.PI),
@@ -138,7 +137,7 @@ export function shirtPattern(spec: TopSpec, block: ShirtBlock, measure: Measure)
     });
     rearPanel[`side-${s}`] = side(back, -sign);
     rearPanel[`armhole-back-${s}`] = mirror(rear.point, -sign);
-    pieces.set(`sleeve-${s}`, sleeve(s, sign));
+    if (sleeve) pieces.set(`sleeve-${s}`, sleeve(s, sign));
   }
   return pieces;
 }

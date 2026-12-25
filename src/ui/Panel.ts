@@ -1,6 +1,6 @@
 import { MathUtils } from 'three';
 import { HALVES, UPPER_FIGURES, type Half } from '../torso/figures';
-import { KINDS, PLEATED_LENGTH, DEFAULT_PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_BUTTONS, SHIRT_FITS, SHIRT_SLEEVES, STIFFNESS_RANGE } from '../garment/garments';
+import { KINDS, PLEATED_LENGTH, DEFAULT_PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_BUTTONS, SHIRT_FITS, SLEEVE_LENGTH, STIFFNESS_RANGE } from '../garment/garments';
 import { ANGLE_LOWER, ANGLE_UPPER, JOINT_DOFS, type DofKind } from '../hand/joints';
 import { POSE_PRESETS } from '../hand/presets';
 import { FINGERS, FINGER_CHAINS, JOINTS, jointIndex, type Finger } from '../hand/skeleton';
@@ -137,9 +137,10 @@ function garmentSection(store: S, actions: PanelActions): HTMLElement {
     SHIRT_FITS.map((value) => ({ value, label: tr((m) => m.garment.fits[value]) })),
     bind((g) => g.fit, (g, v) => (g.fit = v)),
   );
-  const sleeve = segmented(
+  const sleeve = slider(
     store,
-    SHIRT_SLEEVES.map((value) => ({ value, label: tr((m) => m.garment.sleeves[value]) })),
+    tr((m) => m.garment.sleeve),
+    { ...SLEEVE_LENGTH, format: (v) => `${Math.round(MathUtils.mapLinear(v, SLEEVE_LENGTH.min, SLEEVE_LENGTH.max, 0, 100))}%`, ends: [tr((m) => m.garment.sleeveless), tr((m) => m.garment.long)] },
     bind((g) => g.sleeve, (g, v) => (g.sleeve = v)),
   );
   const pleatedLength = slider(
@@ -157,6 +158,7 @@ function garmentSection(store: S, actions: PanelActions): HTMLElement {
   );
   // 这一栏只在画面上是人台时显示
   const tuning = (s: Readonly<AppState>) => s.garment.tuning[s.garment[shownHalf(s) ?? 'upper'].kind];
+  const isShirt = (s: Readonly<AppState>) => s.subject === 'upper' && s.garment.upper.kind === 'shirt';
   // 软硬按倍数的对数调节：滑杆的值是 log₂(倍数)，软一倍与硬一倍对称
   const stiffness = slider(
     store,
@@ -181,10 +183,10 @@ function garmentSection(store: S, actions: PanelActions): HTMLElement {
     showWhen(store, row(store, tr((m) => m.garment.figure), upperFigure), (s) => s.subject === 'upper'),
     showWhen(store, group(
       row(store, tr((m) => m.garment.fit), fit),
-      row(store, tr((m) => m.garment.sleeve), sleeve),
       row(store, tr((m) => m.garment.unbutton), unbutton),
-    ), (s) => s.subject === 'upper' && s.garment.upper.kind === 'shirt'),
+    ), isShirt),
     showWhen(store, pleatedLength, (s) => s.subject === 'lower' && s.garment.lower.kind === 'pleated'),
+    showWhen(store, sleeve, isShirt),
     stiffness,
     sharpness,
     button(store, tr((m) => m.garment.redress), () => {

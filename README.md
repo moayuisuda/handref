@@ -11,7 +11,7 @@ HandRef is a drawing reference for hands and clothing that runs in a browser or 
 | Subject | Controls |
 | --- | --- |
 | Hands | Pose one or two hands with presets, joint controls, or a camera. Switch between realistic, ball-jointed, and faceted models. |
-| Upper body | Fit a shirt, belted coat, or down jacket. Change the shirt fit, switch sleeve length, and undo individual buttons. |
+| Upper body | Fit a shirt, belted coat, or down jacket. Change the shirt fit, adjust the sleeves from full length to sleeveless, and undo individual buttons. |
 | Lower body | Study a pleated skirt, long skirt, or trousers while standing, sitting, squatting, or kneeling. Adjust the pleated skirt length and wind. |
 
 Orbit the model, move the light, and compare shaded, two-tone, and line art views. Drag fabric directly, let it settle, and save named garment poses locally. The browser and desktop app keep separate saves. Clearing site data removes the corresponding saves.

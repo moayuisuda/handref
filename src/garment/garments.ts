@@ -83,6 +83,26 @@ interface CommonSpec {
   quilting: Quilting | null;
 }
 
+/** 袖子 */
+export interface SleeveSpec {
+  /** 上臂最粗处（离肩关节 10cm）与袖口的半径（成衣尺寸；上臂最粗处约 4.6cm、手腕约 2.6cm） */
+  bicep: number;
+  end: number;
+  /** 袖口的位置：arm 为到手臂的哪里（1 为手肘，2 为手腕，中间按比例），beyond 为再超出多少（米） */
+  reach: { arm: number; beyond: number };
+  /** 袖头（衬了衬布、扣在手腕上的一段）的宽度，没有袖头为 0 */
+  band: number;
+  /** 袖长比手臂长出的量：伸直时堆在袖口上方，弯肘时手肘外侧才够长 */
+  slack: number;
+  /** 袖片下口缝入袖头时收掉的总围量（米） */
+  cuffEase: number;
+  /**
+   * 立裁袖山比外形加高的量（平裁按袖窿配长，填 null）：外形按手臂抬起（版型姿态）时画，加高后袖子像真的衣服一样按手臂更低的位置裁，
+   * 手臂抬起来时肩头有多出的布，不会绷在三角肌上
+   */
+  cap: number | null;
+}
+
 /** 上衣 */
 export interface TopSpec extends CommonSpec {
   figure: UpperFigure;
@@ -117,15 +137,8 @@ export interface TopSpec extends CommonSpec {
   closing: { style: 'placket' | 'zip' | 'lap'; width: number };
   /** 缝份上压明线（衬衫、羽绒服）；大衣的缝份分烫、不压明线 */
   topstitch: boolean;
-  /**
-   * 袖子：上臂最粗处（离肩关节 10cm）与袖口的半径（成衣尺寸；上臂最粗处约 4.6cm、手腕约 2.6cm）；
-   * reach 按上臂长度的比例或超出手腕的米数定位袖口；band 为袖头（衬了衬布、扣在手腕上的一段）的宽度，没有袖头为 0；
-   * cuffEase 为袖片下口缝入袖头时收掉的总围量（米）；
-   * slack 为袖长比手臂长出的量：伸直时堆在袖口上方，弯肘时手肘外侧才够长；
-   * cap 为立裁袖山比外形加高的量（平裁按袖窿配长，填 null）：外形按手臂抬起（版型姿态）时画，加高后袖子像真的衣服一样按手臂更低的位置裁，
-   * 手臂抬起来时肩头有多出的布，不会绷在三角肌上
-   */
-  sleeve: { bicep: number; end: number; reach: { upperArm: number } | { wrist: number }; band: number; slack: number; cuffEase: number; cap: number | null };
+  /** 没有袖子（袖窿就是布边）为 null */
+  sleeve: SleeveSpec | null;
   /**
    * 领子：领口在躯干坐标图上的仰角（度，见 charts.ts；越大领口越高，前低后高由人台的形状自然得到）；
    * stand 为领座（衬了衬布、扣在脖子上的一圈）沿脖子的高度，没有领座为 0；
@@ -257,30 +270,22 @@ export const SHIRT_BUTTONS = 7;
 export const SHIRT_FITS = ['slim', 'regular', 'loose'] as const;
 export type ShirtFit = (typeof SHIRT_FITS)[number];
 
-export const SHIRT_SLEEVES = ['long', 'short'] as const;
-export type ShirtSleeve = (typeof SHIRT_SLEEVES)[number];
-
-type Tops = Record<'coat' | 'down', TopSpec> & { shirt: Record<ShirtFit, Record<ShirtSleeve, TopSpec>> };
-
-/** 短袖共用袖山和袖肥，直筒开口止于上臂的四分之三处，不收进袖头，也无需屈肘余量。 */
-function shirtSleeves(long: TopSpec): Record<ShirtSleeve, TopSpec> {
-  const { bicep } = long.sleeve;
-  const sleeve = { ...long.sleeve, reach: { upperArm: 0.75 }, end: bicep, band: 0, cuffEase: 0, slack: 0 };
-  return { long, short: { ...long, sleeve } };
-}
+type Tops = Record<'coat' | 'down', TopSpec> & { shirt: Record<ShirtFit, TopSpec> };
 
 // 下口收量和纵向余量共同决定垂臂时的堆褶。宽松版袖窿更低，袖下缝相应缩短。
 const sleeveEase = {
   slim: { slack: 0.01, cuffEase: 0.04 },
   regular: { slack: 0.028, cuffEase: 0.065 },
   loose: { slack: 0.025, cuffEase: 0.068 },
-} satisfies Record<ShirtFit, Pick<TopSpec['sleeve'], 'slack' | 'cuffEase'>>;
+} satisfies Record<ShirtFit, Pick<SleeveSpec, 'slack' | 'cuffEase'>>;
 
 // 同一人台共用肩斜和前袖窿挖深。不同版型的肩宽和腋下高度由 armhole 控制。
 const maleShoulder = { slope: 0.34, scoop: 0.018 };
 const femaleShoulder = { slope: 0.45, scoop: 0.027 };
 
 // 衬衫：合身，下摆不塞进裤子
+const maleSleeve: SleeveSpec = { bicep: 0.066, end: 0.04, reach: { arm: 2, beyond: 0.01 }, band: 0.06, ...sleeveEase.regular, cap: null };
+const femaleSleeve: SleeveSpec = { ...maleSleeve, bicep: 0.058, end: 0.035, band: 0.055 };
 const maleShirt: TopSpec = {
   figure: 'male',
   half: 'upper',
@@ -295,7 +300,7 @@ const maleShirt: TopSpec = {
   yoke: 1.39,
   closing: { style: 'placket', width: 0.034 },
   topstitch: true,
-  sleeve: { bicep: 0.066, end: 0.04, reach: { wrist: 0.01 }, band: 0.06, ...sleeveEase.regular, cap: null },
+  sleeve: maleSleeve,
   collar: { neckline: 63, stand: 0.032, fall: { width: 0.05, point: 0.032 } },
   buttons: SHIRT_BUTTONS,
   cell: 0.016,
@@ -303,6 +308,7 @@ const maleShirt: TopSpec = {
   quilting: null,
 };
 // 大衣：巴尔玛肯大衣（翻领、单排扣），宽松，长过臀部
+const coatSleeve: SleeveSpec = { bicep: 0.082, end: 0.055, reach: { arm: 2, beyond: 0.025 }, band: 0, cuffEase: 0, slack: 0.02, cap: 0.04 };
 const maleCoat: TopSpec = {
   figure: 'male',
   half: 'upper',
@@ -317,7 +323,7 @@ const maleCoat: TopSpec = {
   yoke: null,
   closing: { style: 'lap', width: 0.07 },
   topstitch: false,
-  sleeve: { bicep: 0.082, end: 0.055, reach: { wrist: 0.025 }, band: 0, cuffEase: 0, slack: 0.02, cap: 0.04 },
+  sleeve: coatSleeve,
   collar: { neckline: 61, stand: 0.03, fall: { width: 0.062, point: 0.035 } },
   buttons: 5,
   cell: 0.018,
@@ -325,6 +331,7 @@ const maleCoat: TopSpec = {
   quilting: null,
 };
 // 羽绒服：一格格充绒的绗缝，蓬松，下摆到胯；褶子被绗线分成一段段的鼓包
+const downSleeve: SleeveSpec = { bicep: 0.098, end: 0.048, reach: { arm: 2, beyond: 0 }, band: 0, cuffEase: 0, slack: 0.02, cap: 0.03 };
 const maleDown: TopSpec = {
   figure: 'male',
   half: 'upper',
@@ -340,7 +347,7 @@ const maleDown: TopSpec = {
   // 拉链门襟（挡风片）
   closing: { style: 'zip', width: 0.05 },
   topstitch: true,
-  sleeve: { bicep: 0.098, end: 0.048, reach: { wrist: 0 }, band: 0, cuffEase: 0, slack: 0.02, cap: 0.03 },
+  sleeve: downSleeve,
   // 立领：充了绒的高领座，不翻下来
   collar: { neckline: 63, stand: 0.04, fall: null },
   buttons: 0,
@@ -359,7 +366,7 @@ const femaleShirt: TopSpec = {
   hem: 0.873,
   hemRise: 0.046,
   armhole: { depth: 1.282, shoulder: 0.188, width: 0.06 },
-  sleeve: { ...maleShirt.sleeve, bicep: 0.058, end: 0.035, band: 0.055 },
+  sleeve: femaleSleeve,
   collar: { neckline: 63, stand: 0.028, fall: { width: 0.046, point: 0.028 } },
 };
 
@@ -367,50 +374,50 @@ const WARDROBES: Record<UpperFigure, Tops> = {
   male: {
     shirt: {
       // 修身：衣身贴近胸、腰，袖窿小而高，袖子细
-      slim: shirtSleeves({
+      slim: {
         ...maleShirt,
         block: { front: 0.251, back: 0.26, hem: 0.261, suppression: 0.012, dart: 0, ...maleShoulder },
         ease: 0.01,
         drape: { top: [0.18, 0.125], hem: [0.18, 0.125] },
         armhole: { depth: 1.28, shoulder: 0.207, width: 0.065 },
-        sleeve: { ...maleShirt.sleeve, bicep: 0.058, end: 0.037, ...sleeveEase.slim },
-      }),
-      regular: shirtSleeves(maleShirt),
+        sleeve: { ...maleSleeve, bicep: 0.058, end: 0.037, ...sleeveEase.slim },
+      },
+      regular: maleShirt,
       // 宽松：落肩，袖窿低而深，衣身与袖子都有富余的布
-      loose: shirtSleeves({
+      loose: {
         ...maleShirt,
         ease: 0.024,
         block: { front: 0.294, back: 0.30, hem: 0.31, suppression: 0, dart: 0, ...maleShoulder },
         // 放量主要留在肩宽、胸宽和下摆，避免胸前多出来的进深堆在门襟一侧。
         drape: { top: [0.225, 0.145], hem: [0.232, 0.165] },
         armhole: { depth: 1.24, shoulder: 0.232, width: 0.08 },
-        sleeve: { ...maleShirt.sleeve, bicep: 0.08, end: 0.045, ...sleeveEase.loose },
-      }),
+        sleeve: { ...maleSleeve, bicep: 0.08, end: 0.045, ...sleeveEase.loose },
+      },
     },
     coat: maleCoat,
     down: maleDown,
   },
   female: {
     shirt: {
-      slim: shirtSleeves({
+      slim: {
         ...femaleShirt,
         block: { front: 0.226, back: 0.213, hem: 0.244, suppression: 0.014, dart: 0.14, ...femaleShoulder },
         hem: 0.88,
         ease: 0.009,
         drape: { top: [0.158, 0.096], hem: [0.171, 0.108] },
         armhole: { depth: 1.29, shoulder: 0.182, width: 0.056 },
-        sleeve: { ...femaleShirt.sleeve, bicep: 0.052, end: 0.035, ...sleeveEase.slim },
-      }),
-      regular: shirtSleeves(femaleShirt),
-      loose: shirtSleeves({
+        sleeve: { ...femaleSleeve, bicep: 0.052, end: 0.035, ...sleeveEase.slim },
+      },
+      regular: femaleShirt,
+      loose: {
         ...femaleShirt,
         block: { front: 0.248, back: 0.251, hem: 0.265, suppression: 0, dart: 0.06, ...femaleShoulder },
         hem: 0.865,
         ease: 0.022,
         drape: { top: [0.188, 0.106], hem: [0.19, 0.12] },
         armhole: { depth: 1.25, shoulder: 0.208, width: 0.072 },
-        sleeve: { ...femaleShirt.sleeve, bicep: 0.072, end: 0.04, ...sleeveEase.loose },
-      }),
+        sleeve: { ...femaleSleeve, bicep: 0.072, end: 0.04, ...sleeveEase.loose },
+      },
     },
     coat: {
       ...maleCoat,
@@ -420,7 +427,7 @@ const WARDROBES: Record<UpperFigure, Tops> = {
       spread: { chest: 0.045, hem: 0.01 },
       belt: { height: 1.09, girth: 0.67, width: 0.038, loops: COAT_LOOPS },
       armhole: { depth: 1.25, shoulder: 0.202, width: 0.07 },
-      sleeve: { ...maleCoat.sleeve, bicep: 0.072, end: 0.05 },
+      sleeve: { ...coatSleeve, bicep: 0.072, end: 0.05 },
       collar: { neckline: 61, stand: 0.028, fall: { width: 0.058, point: 0.032 } },
     },
     down: {
@@ -429,7 +436,7 @@ const WARDROBES: Record<UpperFigure, Tops> = {
       ease: 0.04,
       drape: { top: [0.185, 0.145], hem: [0.212, 0.15] },
       armhole: { depth: 1.24, shoulder: 0.208, width: 0.075 },
-      sleeve: { ...maleDown.sleeve, bicep: 0.087, end: 0.044 },
+      sleeve: { ...downSleeve, bicep: 0.087, end: 0.044 },
     },
   },
 };
@@ -483,20 +490,45 @@ const trousers: TrousersSpec = {
 const BOTTOMS = { pleated, skirt, trousers };
 
 /** 上装按人台选纸样，下装只有一套。相同选择返回同一对象，用作模拟缓存的键。 */
-export function garmentSpec(kind: TopKind, fit: ShirtFit, upperFigure: UpperFigure, sleeve?: ShirtSleeve): TopSpec;
-export function garmentSpec(kind: GarmentKind, fit: ShirtFit, upperFigure: UpperFigure, sleeve?: ShirtSleeve): GarmentSpec;
-export function garmentSpec(kind: GarmentKind, fit: ShirtFit, upperFigure: UpperFigure, sleeve: ShirtSleeve = 'long'): GarmentSpec {
+export function garmentSpec(kind: TopKind, fit: ShirtFit, upperFigure: UpperFigure): TopSpec;
+export function garmentSpec(kind: GarmentKind, fit: ShirtFit, upperFigure: UpperFigure): GarmentSpec;
+export function garmentSpec(kind: GarmentKind, fit: ShirtFit, upperFigure: UpperFigure): GarmentSpec {
   const tops = WARDROBES[upperFigure];
-  if (kind === 'shirt') return tops.shirt[fit][sleeve];
+  if (kind === 'shirt') return tops.shirt[fit];
   if (kind === 'coat' || kind === 'down') return tops[kind];
   return BOTTOMS[kind];
 }
 
 export const DEFAULT_PLEATED_LENGTH = Math.round(pleated.length * 100);
 
+/** 衬衫袖长的调节范围：袖口到手臂的哪里（1 为手肘，2 为手腕），最短一档没有袖子。再往上，宽松版的袖口会高过袖窿底 */
+export const SLEEVE_LENGTH = { min: 0.5, max: 2, step: 0.05 };
+/** 袖口在小臂中段以上时去掉袖头：袖头按手腕收紧，再往上扣不住 */
+const CUFF_FROM = 1.5;
+/** 到上臂的这个位置为止是直筒的短袖，再长才向手腕收细 */
+const STRAIGHT_TO = 0.75;
+
+/** 裁短衬衫的袖子。袖山、袖肥不变，不收进袖头的袖口没有收量，也无需屈肘余量 */
+function resizeSleeve(base: TopSpec, arm: number): TopSpec {
+  const full = base.sleeve;
+  if (!full || arm >= SLEEVE_LENGTH.max) return base;
+  if (arm <= SLEEVE_LENGTH.min) return { ...base, sleeve: null };
+  const taper = Math.max(0, (arm - STRAIGHT_TO) / (SLEEVE_LENGTH.max - STRAIGHT_TO));
+  return {
+    ...base,
+    sleeve: {
+      ...full,
+      end: full.bicep + (full.end - full.bicep) * taper,
+      reach: { arm, beyond: 0 },
+      ...(arm < CUFF_FROM && { band: 0, cuffEase: 0, slack: 0 }),
+    },
+  };
+}
+
 /** 裁片生成与镜头取景使用相同的成衣尺寸。 */
-export function sizedGarment(spec: GarmentSpec, pleatedLength: number | null): GarmentSpec {
-  return spec.half === 'lower' && spec.style === 'pleated' && pleatedLength !== null ? resizePleats(spec, pleatedLength) : spec;
+export function sizedGarment(spec: GarmentSpec, pleatedLength: number | null, sleeve = SLEEVE_LENGTH.max): GarmentSpec {
+  if (spec.half === 'upper') return resizeSleeve(spec, sleeve);
+  return spec.style === 'pleated' && pleatedLength !== null ? resizePleats(spec, pleatedLength) : spec;
 }
 
 /** 改长时保留原版的裙摆围度。布幅和褶数固定，按原角度一直外扩会把折回去的褶底耗尽。 */

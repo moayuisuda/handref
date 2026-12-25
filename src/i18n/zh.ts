@@ -86,7 +86,7 @@ export const zh = {
     figures: { male: '男款', female: '女款' },
     fit: '版型',
     sleeve: '袖长',
-    sleeves: { long: '长袖', short: '短袖' },
+    sleeveless: '无袖',
     pleatedLength: '裙长',
     short: '短',
     long: '长',

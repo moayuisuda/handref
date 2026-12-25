@@ -83,6 +83,23 @@ export async function readCloth(kind: GarmentKind, name?: string): Promise<Cloth
   });
 }
 
+/** 就地改写全部记录，change 返回是否有改动，没有改动的不写回 */
+export async function rewriteCloths(change: (record: ClothRecord) => boolean): Promise<void> {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TABLE, 'readwrite');
+    const cursors = tx.objectStore(TABLE).openCursor();
+    cursors.onsuccess = () => {
+      const cursor = cursors.result;
+      if (!cursor) return;
+      if (change(cursor.value)) cursor.update(cursor.value);
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 /** 保存时同时更新自动记录，重铺仅清除自动记录。事务提交后才能提示保存成功。 */
 export async function writeCloth(kind: GarmentKind, record: ClothRecord | null, name?: string): Promise<void> {
   const db = await open();

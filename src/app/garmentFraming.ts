@@ -36,12 +36,12 @@ export function garmentPoints({ figure, p, q }: TorsoFrames, spec: GarmentSpec):
     // 大衣下摆会低于人台，宽袖也可能超过手臂轮廓。
     const [width, depth] = spec.drape.hem;
     for (const x of [-width, width]) for (const z of [-depth, depth]) points.push(new Vector3(x, spec.hem, z));
-    for (const side of SIDES) {
+    const { sleeve } = spec;
+    if (sleeve) for (const side of SIDES) {
       const [shoulder, elbow, wrist] = limbJoints(figure, side);
-      const { reach, end } = spec.sleeve;
-      const opening = 'upperArm' in reach
-        ? p[shoulder].clone().lerp(p[elbow], reach.upperArm)
-        : p[wrist].clone().addScaledVector(p[wrist].clone().sub(p[elbow]).normalize(), reach.wrist);
+      const { reach: { arm, beyond }, end } = sleeve;
+      const [from, to] = arm > 1 ? [p[elbow], p[wrist]] : [p[shoulder], p[elbow]];
+      const opening = from.clone().lerp(to, arm > 1 ? arm - 1 : arm).addScaledVector(to.clone().sub(from).normalize(), beyond);
       corners(opening, new Vector3().setScalar(end), (point) => points.push(point));
     }
   } else if (spec.style !== 'trousers') {

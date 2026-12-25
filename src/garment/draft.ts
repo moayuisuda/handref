@@ -223,15 +223,18 @@ export function draftGarment(spec: TopSpec, body: BodyShape, frames: TorsoFrames
       curve(`neck-front-${s}`, torso, along(neckA, 0, () => neckS), `N${s}`, 'C', standTop ? 'stand' : front);
     }
 
+    const { sleeve: sleeveSpec } = spec;
+    if (!sleeveSpec) continue;
     // 袖子：袖窿一圈（从袖窿底起，与上面几段同一条线），袖底缝在袖窿底，袖口一圈
     const armhole = along(0, 2 * Math.PI, (alpha) => alpha)
       .slice(0, -1)
       .map(([alpha]) => torso.point(...loop(alpha), new Vector3()));
-    const { sleeve: sleeveSpec } = spec;
     const { cap, reach } = sleeveSpec;
-    const axisEnd = frames.p[torsoJoint(limbName('upperArm' in reach ? 'elbow' : 'wrist', side))];
+    const elbow = frames.p[torsoJoint(limbName('elbow', side))], wrist = frames.p[torsoJoint(limbName('wrist', side))];
+    const axisEnd = reach.arm > 1 ? wrist : elbow;
     const span = shoulder.distanceTo(axisEnd);
-    const length = ('upperArm' in reach ? span * reach.upperArm : span + reach.wrist) - sleeveSpec.band;
+    const covered = reach.arm > 1 ? span - (2 - reach.arm) * elbow.distanceTo(wrist) : span * reach.arm;
+    const length = covered + reach.beyond - sleeveSpec.band;
     const sleeve = new SleeveChart(body, shoulder, axisEnd, { armhole, bicep: sleeveSpec.bicep, end: sleeveSpec.end, length, arm: body.parts.arm[side], gap: SLEEVE_GAP });
     const cuff = sleeveSpec.band > 0 ? `cuff-${s}` : null;
     node(`E${s}`, sleeve, [0, length]);

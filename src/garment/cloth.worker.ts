@@ -15,7 +15,7 @@ import { buildGarment, type GarmentMesh } from './pattern';
  */
 
 /** 版型网格按规格缓存：换回穿过的衣服、版型不必重新生成 */
-const patterns = new Map<GarmentSpec, { length: number | null; mesh: GarmentMesh }>();
+const patterns = new Map<GarmentSpec, { length: number | null; sleeve: number; mesh: GarmentMesh }>();
 const gravity = new Vector3(0, -9.8, 0);
 let simulation: { id: number; cloth: ClothSimulation; restart: (seat?: TorsoFrames) => void } | null = null;
 /** 第一次穿衣服时打开；设备丢失后重新打开 */
@@ -95,12 +95,12 @@ async function handle(data: ClothRequest): Promise<void> {
     }
     // 消息串行处理，只缓存已成功打开的设备，失败后下一次穿衣重新申请。
     const opened = gpu ?? await openGpu();
-    const spec = garmentSpec(data.kind, data.fit, data.upperFigure, data.sleeve);
-    // 只保留最近一次裁好的裙长，拖动滑杆不会积累几十份网格。
+    const spec = garmentSpec(data.kind, data.fit, data.upperFigure);
+    // 只保留最近一次裁好的裙长、袖长，拖动滑杆不会积累几十份网格。
     let pattern = patterns.get(spec);
-    if (!pattern || pattern.length !== data.pleatedLength) {
-      const length = data.pleatedLength;
-      pattern = { length, mesh: buildGarment(sizedGarment(spec, length)) };
+    if (!pattern || pattern.length !== data.pleatedLength || pattern.sleeve !== data.sleeve) {
+      const { pleatedLength: length, sleeve } = data;
+      pattern = { length, sleeve, mesh: buildGarment(sizedGarment(spec, length, sleeve)) };
       patterns.set(spec, pattern);
     }
     const { mesh } = pattern;

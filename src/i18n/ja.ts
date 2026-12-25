@@ -85,7 +85,7 @@ export const ja: Messages = {
     figures: { male: 'メンズ', female: 'レディース' },
     fit: 'シルエット',
     sleeve: '袖丈',
-    sleeves: { long: '長袖', short: '半袖' },
+    sleeveless: 'なし',
     pleatedLength: 'スカート丈',
     short: '短め',
     long: '長め',

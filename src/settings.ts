@@ -1,5 +1,5 @@
 import { HALVES, UPPER_FIGURES, type Half } from './torso/figures';
-import { GARMENT_KINDS, KINDS, PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_BUTTONS, SHIRT_FITS, SHIRT_SLEEVES, STIFFNESS_RANGE, type FabricTuning } from './garment/garments';
+import { GARMENT_KINDS, KINDS, PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_BUTTONS, SHIRT_FITS, SLEEVE_LENGTH, STIFFNESS_RANGE, type FabricTuning } from './garment/garments';
 import { WIND_FROM, WIND_SPEED, type WindState } from './garment/Wind';
 import { HAND_STYLES } from './hand/body';
 import { ANGLE_LOWER, ANGLE_UPPER, type JointAngles } from './hand/joints';
@@ -89,7 +89,7 @@ function validGarment(g: Settings['garment']): boolean {
   if (g.lower.seat !== undefined && (typeof g.lower.pose === 'string' || !presetSeat(g.lower.seat))) return false;
   return (g.pleatedLength === null || (Number.isInteger(g.pleatedLength) && inRange(g.pleatedLength, PLEATED_LENGTH))) &&
     Number.isInteger(g.unbuttoned) && g.unbuttoned >= 0 && g.unbuttoned < 2 ** SHIRT_BUTTONS &&
-    UPPER_FIGURES.includes(g.upperFigure) && SHIRT_FITS.includes(g.fit) && SHIRT_SLEEVES.includes(g.sleeve) && GARMENT_KINDS.every((kind) => validTuning(g.tuning?.[kind])) && validWind(g.wind) &&
+    UPPER_FIGURES.includes(g.upperFigure) && SHIRT_FITS.includes(g.fit) && inRange(g.sleeve, SLEEVE_LENGTH) && GARMENT_KINDS.every((kind) => validTuning(g.tuning?.[kind])) && validWind(g.wind) &&
     HALVES.every((half) => (KINDS[half] as readonly string[]).includes(g[half].kind) && validPose(g[half].pose, TORSO_PRESETS[half], TORSO_LOWER, TORSO_UPPER));
 }
 
@@ -113,6 +113,14 @@ function valid(s: Settings): boolean {
   const camera = BACKGROUNDS.includes(view.background) && inRange(view.fov, RANGES.fov) && validFraming(s.framing);
   return poses && material && lighting && camera && TIMER_SECONDS.includes(s.timerSeconds) &&
     HAND_STYLES.includes(s.style) && validGarment(s.garment) && inRange(s.boniness, { min: 0, max: 1 });
+}
+
+/** 就地改写已保存的设置，change 返回是否有改动 */
+export async function rewriteSettings(change: (settings: Settings) => boolean): Promise<void> {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (!raw) return;
+  const settings: Settings = JSON.parse(raw);
+  if (change(settings)) localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
 }
 
 /** 只恢复配置字段。摄像头、下载和倒计时一律从空闲状态开始。 */

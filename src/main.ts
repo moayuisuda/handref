@@ -3,6 +3,7 @@ import { App } from './app/App';
 import { FreezeTimer } from './app/FreezeTimer';
 import { TrackingRecorder } from './tracking/TrackingRecorder';
 import { languages, MESSAGES, applyLocale, errorText, initialLocale, tr, type LocalizedText } from './i18n';
+import { migrateStoredData } from './migrate';
 import { loadSettings, persistSettings } from './settings';
 import { Store, SUBJECTS, setSubject, type AppState, type Subject } from './state';
 import { button, h, watch } from './ui/controls';
@@ -15,6 +16,7 @@ import './style.css';
 
 // 关于页链接可以指定界面语言和场景。切换场景时重新取景，保留各自的姿势和服装。
 const entry = new URL(location.href);
+void migrateStoredData();
 const saved = loadSettings(initialLocale());
 const { state } = saved;
 const subject = SUBJECTS.find((id) => id === entry.searchParams.get('subject'));

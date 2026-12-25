@@ -11,7 +11,7 @@ import { CollarFit } from '../src/garment/CollarFit';
 import { COLLAR_AROUND, COLLAR_ROW } from '../src/garment/trims';
 import { ClothSurface } from '../src/garment/ClothSurface';
 import { ClothSimulation } from '../src/garment/ClothSimulation';
-import { BOTTOM_KINDS, GARMENT_KINDS, DEFAULT_PLEATED_LENGTH, PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_FITS, STIFFNESS_RANGE, TOP_KINDS, garmentSpec, resizePleats, tunedFabric, type PleatedSpec, type BottomSpec, type GarmentKind, type GarmentSpec, type TopKind, type TopSpec, type TrousersSpec } from '../src/garment/garments';
+import { BOTTOM_KINDS, GARMENT_KINDS, DEFAULT_PLEATED_LENGTH, PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_FITS, SLEEVE_LENGTH, STIFFNESS_RANGE, TOP_KINDS, garmentSpec, resizePleats, sizedGarment, tunedFabric, type PleatedSpec, type BottomSpec, type GarmentKind, type GarmentSpec, type TopKind, type TopSpec, type TrousersSpec } from '../src/garment/garments';
 import { CALM, DEFAULT_WIND, type WindState } from '../src/garment/Wind';
 import { draftGarment } from '../src/garment/draft';
 import { draftTrousers } from '../src/garment/draftTrousers';
@@ -816,8 +816,39 @@ function buttonTravel(point: (v: number) => Vector3, { center, button, minus, pl
 }
 
 describe('上衣的布料模拟', () => {
+  it.each(shirts)('袖子短到小臂中段以上去掉袖头，最短时没有袖片（%s %s）', (figure, fit) => {
+    const spec = garmentSpec('shirt', fit, figure);
+    const cut = (sleeve: number) => buildGarment(sizedGarment(spec, null, sleeve));
+    const full = cut(SLEEVE_LENGTH.max);
+    const pieces = (mesh: GarmentMesh) => new Set(mesh.panel).size;
+    expect(cut(1.5).cuff.some(Boolean)).toBe(true);
+    const cropped = cut(1.45);
+    expect(cropped.cuff.some(Boolean)).toBe(false);
+    expect(pieces(cropped)).toBe(pieces(full) - 2);
+    expect(pieces(cut(SLEEVE_LENGTH.min + SLEEVE_LENGTH.step))).toBe(pieces(full) - 2);
+    expect(pieces(cut(SLEEVE_LENGTH.min))).toBe(pieces(full) - 4);
+  }, 30000);
+
+  it.each(shirts)('无袖的袖窿是两个自由开口，垂臂和举手时不穿进人台（%s %s）', async (figure, fit) => {
+    const spec = sizedGarment(garmentSpec('shirt', fit, figure), null, SLEEVE_LENGTH.min);
+    const mesh = buildGarment(spec);
+    expect(openings(mesh.index).filter((loop) => loop.every((v) => !mesh.pinned[v]))).toHaveLength(2);
+    const cloth = new ClothSimulation(gpu, mesh, spec.fabric);
+    try {
+      const restart = await cloth.prepareStanding(new Vector3(0, -9.8, 0));
+      for (const id of ['stand', 'raise']) {
+        restart();
+        await simulate(cloth, standingAngles(mesh.figure), [[torsoAnglesById(id), 7, 150]], 30);
+        expect(inside(cloth), id).toBe(0);
+        expect(selfCrossings(cloth.positions, cloth.mesh.index), id).toEqual([]);
+      }
+    } finally {
+      cloth.dispose();
+    }
+  }, 120000);
+
   it.each(shirts)('短袖有两个自由开口，垂臂和举手时都留在上臂且不穿进人台（%s %s）', async (figure, fit) => {
-    const spec = garmentSpec('shirt', fit, figure, 'short');
+    const spec = sizedGarment(garmentSpec('shirt', fit, figure), null, 0.75);
     const mesh = buildGarment(spec);
     const rims = openings(mesh.index).filter((loop) => loop.every((v) => !mesh.pinned[v]));
     expect(rims).toHaveLength(2);

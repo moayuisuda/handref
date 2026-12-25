@@ -5,7 +5,7 @@ import { garmentPoints } from './garmentFraming';
 import { DressedForm, type GarmentMaterials } from '../garment/DressedForm';
 import { applyRecord, clothNames, readCloth, writeCloth, type ArchiveAction, type ArchiveStatus, type ClothRecord } from '../garment/clothArchive';
 import type { ClothFailure, ClothShape, DressedFrame, DressedGarment, DressOptions } from '../garment/clothProtocol';
-import { garmentSpec, sizedGarment, type GarmentKind, type GarmentSpec } from '../garment/garments';
+import { SLEEVE_LENGTH, garmentSpec, sizedGarment, type GarmentKind, type GarmentSpec } from '../garment/garments';
 import { standingAngles } from '../torso/presets';
 import { CALM, type WindState } from '../garment/Wind';
 import { shownHalf, type AppState, type Store } from '../state';
@@ -30,7 +30,8 @@ interface Outfit extends DressOptions {
 }
 
 const sameOutfit = (a: Outfit, b: Outfit) =>
-  a.spec === b.spec && a.pleatedLength === b.pleatedLength && a.unbuttoned === b.unbuttoned && a.tuning.stiffness === b.tuning.stiffness && a.tuning.sharpness === b.tuning.sharpness;
+  a.spec === b.spec && a.pleatedLength === b.pleatedLength && a.sleeve === b.sleeve && a.unbuttoned === b.unbuttoned &&
+  a.tuning.stiffness === b.tuning.stiffness && a.tuning.sharpness === b.tuning.sharpness;
 
 /**
  * 褶皱：穿着衣服的半身人台（上半身或下半身），正对前方。姿态只由状态中的关节角度生成（预设、微调写的是同一份），每帧平滑逼近；
@@ -151,7 +152,8 @@ export class GarmentController {
     }
     this.cloth.held = held;
     const outfit: Outfit = {
-      kind, fit, sleeve, upperFigure, spec: garmentSpec(kind, fit, upperFigure, sleeve),
+      kind, fit, upperFigure, spec: garmentSpec(kind, fit, upperFigure),
+      sleeve: kind === 'shirt' ? sleeve : SLEEVE_LENGTH.max,
       pleatedLength: kind === 'pleated' ? s.garment.pleatedLength : null,
       tuning: { ...tuning[kind] },
       unbuttoned: kind === 'shirt' ? s.garment.unbuttoned : 0,
@@ -207,7 +209,7 @@ export class GarmentController {
     const s = this.store.get();
     if (!this.worn || this.pending || s.subject !== this.worn.spec.half) return false;
     const current = s.garment[s.subject];
-    const spec = garmentSpec(options.kind, options.fit, options.upperFigure, options.sleeve);
+    const spec = garmentSpec(options.kind, options.fit, options.upperFigure);
     return sameOutfit(this.worn, { ...options, spec }) && presetId === current.presetId && seat === current.seat?.id &&
       angles.length === current.angles.length && angles.every((angle, i) => angle === current.angles[i]) &&
       wind.speed === this.wind.speed && wind.azimuth === this.wind.azimuth;
@@ -304,10 +306,10 @@ export class GarmentController {
   }
 
   framingPoints(): Vector3[] {
-    const { spec, pleatedLength } = this.pending?.outfit ?? this.worn!;
+    const { spec, pleatedLength, sleeve } = this.pending?.outfit ?? this.worn!;
     const pose = this.model.shownLower ?? this.goal;
     pose.p.forEach((point, i) => this.framed[i].copy(point));
-    return garmentPoints(pose, sizedGarment(spec, pleatedLength));
+    return garmentPoints(pose, sizedGarment(spec, pleatedLength, sleeve));
   }
 
   /** 坐下时布料经常比姿势目标慢几帧，按画面上的关节跟进，忽略亚毫米的移动。 */

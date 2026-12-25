@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SHIRT_BUTTONS } from '../src/garment/garments';
+import { migrateStoredData } from '../src/migrate';
 import { anglesById } from '../src/hand/presets';
 import type { Framing } from '../src/render/CameraRig';
 import { loadSettings, observeSettings } from '../src/settings';
@@ -82,7 +83,7 @@ describe('本地配置', () => {
       s.garment.held = true;
       applyTorsoPreset(s, 'lower', 'sit');
       applyTorsoPreset(s, 'upper', 'akimbo');
-      s.garment.sleeve = 'short';
+      s.garment.sleeve = 0.5;
       s.garment.unbuttoned = 0b0010100;
       applyPreset(s, 'fist');
     });
@@ -107,7 +108,7 @@ describe('本地配置', () => {
     expect(garment.upper.presetId).toBe('akimbo');
     expect(presetId.right).toBe('fist');
     expect([garment.fineTuning, garment.held, garment.lower.editing]).toEqual([false, false, null]);
-    expect(garment.sleeve).toBe('short');
+    expect(garment.sleeve).toBe(0.5);
     expect(garment.unbuttoned).toBe(0b0010100);
   });
 
@@ -116,6 +117,29 @@ describe('本地配置', () => {
     state.source = 'camera';
     setSubject(state, half);
     expect(state.source).toBe('preset');
+  });
+
+  it('打开网页时把旧设置的短袖换成袖长，其余原样保留，再跑一遍不变', async () => {
+    const store = new Store(createInitialState('zh'));
+    store.update((s) => {
+      setSubject(s, 'upper');
+      s.boniness = 0.8;
+      s.garment.tuning.shirt.stiffness = 2;
+      s.garment.sleeve = 0.75;
+    });
+    const old = JSON.parse(observeSettings(store, { framing })());
+    old.garment.sleeve = 'short';
+    let saved = JSON.stringify(old);
+    vi.stubGlobal('localStorage', { getItem: () => saved, setItem: (_: string, data: string) => (saved = data) });
+    try {
+      await migrateStoredData();
+      expect(loadSettings('zh')).toEqual({ state: store.get(), framing });
+      const once = saved;
+      await migrateStoredData();
+      expect(saved).toBe(once);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('损坏的配置不能将非法关节角或无效相机写入场景', () => {
@@ -129,7 +153,7 @@ describe('本地配置', () => {
       { ...data, garment: { ...data.garment, upper: { ...data.garment.upper, pose: [1] } } },
       { ...data, garment: { ...data.garment, pleatedLength: 1000 } },
       { ...data, garment: { ...data.garment, wind: { speed: 99, azimuth: 0 } } },
-      { ...data, garment: { ...data.garment, sleeve: 'invalid' } },
+      { ...data, garment: { ...data.garment, sleeve: 3 } },
       { ...data, garment: { ...data.garment, unbuttoned: 0.5 } },
       { ...data, garment: { ...data.garment, unbuttoned: 1 << SHIRT_BUTTONS } },
       { ...data, shading: { ...data.shading, toonSteps: 4 } },

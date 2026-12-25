@@ -58,7 +58,7 @@ it('Worker 脚本加载失败后结束准备状态，重试新建 Worker，忽�
   const unavailable = vi.fn();
   const client = new ClothClient({ grab: () => null, dressed: vi.fn(), stepped: vi.fn(), unavailable, lost: vi.fn() });
   const dress = () => client.dress({
-    kind: 'shirt', upperFigure: 'female', fit: 'regular', sleeve: 'long',
+    kind: 'shirt', upperFigure: 'female', fit: 'regular', sleeve: 2,
     pleatedLength: null, tuning: defaultTuning('shirt'), unbuttoned: 0,
   }, Promise.resolve(undefined));
   await dress();

@@ -85,7 +85,7 @@ export const en: Messages = {
     figures: { male: 'Men’s', female: 'Women’s' },
     fit: 'Fit',
     sleeve: 'Sleeves',
-    sleeves: { long: 'Long', short: 'Short' },
+    sleeveless: 'None',
     pleatedLength: 'Skirt length',
     short: 'Short',
     long: 'Long',

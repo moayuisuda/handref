@@ -1,6 +1,6 @@
 import type { ArchiveStatus } from './garment/clothArchive';
 import type { ClothFailure } from './garment/clothProtocol';
-import { GARMENT_KINDS, defaultTuning, type FabricTuning, type GarmentKind, type KindOf, type ShirtFit, type ShirtSleeve } from './garment/garments';
+import { GARMENT_KINDS, SLEEVE_LENGTH, defaultTuning, type FabricTuning, type GarmentKind, type KindOf, type ShirtFit } from './garment/garments';
 import { DEFAULT_WIND, type WindState } from './garment/Wind';
 import type { HandStyle } from './hand/body';
 import type { JointAngles } from './hand/joints';
@@ -78,7 +78,7 @@ export interface AppState {
   /** 当前手型对应的预设（被微调后为 null） */
   presetId: Record<HandSide, string | null>;
   /**
-   * 褶皱：上装人台、衬衫的版型，每件衣服各自调过的软硬与折痕锐度，
+   * 褶皱：上装人台、衬衫的版型，每件衣服各自调过的面料参数，
    * 与各自穿哪件、什么姿势（DressedHalf）。
    * failure：本次布料计算的错误，仅用于提示和诊断，不保存到配置；
    * fineTuning：开启了关节微调，画面上显示可拖动的关节点；
@@ -87,7 +87,8 @@ export interface AppState {
   garment: {
     upperFigure: UpperFigure;
     fit: ShirtFit;
-    sleeve: ShirtSleeve;
+    /** 衬衫袖口到手臂的哪里（SLEEVE_LENGTH） */
+    sleeve: number;
     /** 百褶裙腰头以下的长度（厘米）。未调节时使用原版长度。 */
     pleatedLength: number | null;
     /** 从领口往下，位 i 为 1 表示第 i + 1 颗纽扣解开。 */
@@ -161,7 +162,7 @@ export function createInitialState(locale: Locale): AppState {
     garment: {
       upperFigure: 'male',
       fit: 'regular',
-      sleeve: 'long',
+      sleeve: SLEEVE_LENGTH.max,
       pleatedLength: null,
       unbuttoned: 0,
       tuning: Object.fromEntries(GARMENT_KINDS.map((kind) => [kind, defaultTuning(kind)])) as Record<GarmentKind, FabricTuning>,
