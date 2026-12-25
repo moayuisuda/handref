@@ -5,7 +5,7 @@ import { TORSO_VIEWS } from '../src/app/views';
 import { scenePoint } from '../src/garment/DressedForm';
 import { fitPoints } from '../src/render/CameraRig';
 import { describe, expect, it } from 'vitest';
-import { TORSO_AXIS_Z } from '../src/garment/charts';
+import { BICEP_AT, TORSO_AXIS_Z } from '../src/garment/charts';
 import { Buttonholes } from '../src/garment/Buttonholes';
 import { CollarFit } from '../src/garment/CollarFit';
 import { COLLAR_AROUND, COLLAR_ROW } from '../src/garment/trims';
@@ -877,6 +877,30 @@ describe('上衣的布料模拟', () => {
       cloth.dispose();
     }
   }, 120000);
+
+  it('男款及肘袖举手后，外侧袖布向下垂出原袖围，袖管仍包住上臂', async () => {
+    const spec = garmentSpec('shirt', 'regular', 'male');
+    const mesh = buildGarment(sizedGarment(spec, null, 1.05));
+    const cloth = new ClothSimulation(gpu, mesh, spec.fabric);
+    const gravity = new Vector3(0, -9.8, 0);
+    try {
+      await cloth.prepareStanding(gravity);
+      await simulate(cloth, standingAngles(mesh.figure), [[torsoAnglesById('raise'), 7, 270]]);
+      // 在量袖肥的横截面上，布应落向重力投影一侧，而非缩回手臂或从另一边滑脱。
+      const { p } = cloth.pose;
+      const shoulder = p[torsoJoint('shoulder-right')];
+      const axis = p[torsoJoint('elbow-right')].clone().sub(shoulder).normalize();
+      const center = shoulder.clone().addScaledVector(axis, BICEP_AT);
+      const down = gravity.clone().projectOnPlane(axis).normalize();
+      const outside = center.clone().addScaledVector(down, spec.sleeve!.bicep);
+      expect(coverageAlong(cloth.surface, down)(outside)).toBe(true);
+      expect(coverageAlong(cloth.surface, down.clone().negate())(center)).toBe(true);
+      expect(inside(cloth)).toBe(0);
+      expect(selfCrossings(cloth.positions, cloth.mesh.index)).toHaveLength(0);
+    } finally {
+      cloth.dispose();
+    }
+  }, 60000);
 
   const tops = UPPER_FIGURES.flatMap((figure) => TOP_KINDS.map((kind) => [figure, kind] as const));
   it.each(tops)('穿上后随人台放下手臂落到身上，不穿进人台，几秒内静止下来不再计算（%s %s）', async (figure, kind) => {

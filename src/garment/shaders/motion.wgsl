@@ -140,7 +140,7 @@ fn constrain(@builtin(global_invocation_id) id: vec3u) {
   let away = p - a.xyz;
   let far = length(away);
   let leash = anchorNormal[i].w;
-  if (far > leash) { p = a.xyz + away * (leash / far); }
+  if (leash >= 0.0 && far > leash) { p = a.xyz + away * (leash / far); }
   let n = anchorNormal[i].xyz;
   let along = dot(p - a.xyz, n);
   if (along < -a.w) { p += n * (-a.w - along); }

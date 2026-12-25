@@ -7,13 +7,13 @@ import { createFrames, torsoForwardKinematics, type TorsoFrames } from '../torso
 import { INFLUENCES, type SkinWeights } from '../torso/skinning';
 import { beltSeat, buildBelt, seatGirth, type BeltMesh } from './belt';
 import type { ClothPattern } from './clothTopology';
-import { TorsoChart } from './charts';
+import { SleeveChart, TorsoChart } from './charts';
 import { assemblePlacket } from './placket';
 import { layOut, type CutSheet } from './cut';
 import { draftGarment } from './draft';
 import { draftTrousers } from './draftTrousers';
 import type { Lap } from './FrontLap';
-import type { GarmentSpec, TopSpec } from './garments';
+import { SLEEVE_LENGTH, type GarmentSpec, type TopSpec } from './garments';
 import { sew, type PanelMesh, type Sewn } from './panelMesh';
 import type { SkirtDrape } from './skirtDrape';
 import { OPENING, buildSkirt } from './skirts';
@@ -44,8 +44,9 @@ export interface GarmentMesh extends ClothPattern {
   /** 每个顶点 4 个蒙皮关节与权重（版型姿态绑定）：固定点的位置、各点允许偏离的锚点由它得到 */
   joints: Uint16Array;
   weights: Float32Array;
-  /** 各点的锚点在版型姿态下的位置（按各点的蒙皮跟随人台），与各点离它的最大距离（米）：衣服再怎么甩也不会脱离人台 */
+  /** 版型姿态下的锚点，按蒙皮跟随人台 */
   anchors: Float32Array;
+  /** 到锚点的最大距离（米），负值表示不限位 */
   leash: Float32Array;
   /** 各顶点离人台的距离（版型姿态，米）：布料向内最多能移动多远（见 ClothSolver 的后挡）；裙子不跟着腿，没有后挡，为无穷大 */
   clearance: Float32Array;
@@ -122,6 +123,16 @@ function buildTop(spec: TopSpec, figure: Figure, body: BodyShape, frames: TorsoF
   draft.panels.forEach(({ chart }, i) => {
     if (chart instanceof TorsoChart) for (const v of panels[i].vertices) binding[v] = body.parts.trunk;
   });
+  const hang = fitted(points, body, binding);
+  // 没有袖头且未到手腕的袖筒可沿手臂自由滑动。保留袖窿共用点的衣身约束，
+  // 其余袖布靠接缝、面料张力和接触传力，避免举手时被逐点拉回蒙皮位置。
+  const { sleeve } = spec;
+  if (sleeve && !sleeve.band && sleeve.reach.arm < SLEEVE_LENGTH.max) {
+    draft.panels.forEach(({ chart }, i) => {
+      if (!(chart instanceof SleeveChart)) return;
+      for (const v of panels[i].vertices) if (binding[v] !== body.parts.trunk) hang.leash[v] = -1;
+    });
+  }
   const buttons = split ? Uint32Array.from(fasteners, (f) => f.center) : placeButtons(heights, mesh.positions);
   return {
     fasteners,
@@ -130,7 +141,7 @@ function buildTop(spec: TopSpec, figure: Figure, body: BodyShape, frames: TorsoF
     figure,
     cell: spec.cell,
     ...mesh,
-    ...fitted(points, body, binding),
+    ...hang,
     sheet,
     collar,
     buttons: buttons.map((v) => mesh.cut.vertex.indexOf(v)),
