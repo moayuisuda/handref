@@ -21,6 +21,12 @@ export async function verifyPages(origin, root, acceptResponse) {
         });
         if (acceptResponse?.(path, res)) return;
         if (res.status !== status) throw new Error(`HTTP ${res.status}, expected ${status}`);
+        if (status === 200 && (path.startsWith('/assets/') || path.startsWith('/models/'))) {
+          if (res.headers.has('access-control-allow-origin') ||
+              res.headers.get('cross-origin-resource-policy') !== 'same-origin') {
+            throw new Error('Expected same-origin asset policy');
+          }
+        }
         if (status === 404 && /immutable|max-age=[1-9]/i.test(res.headers.get('cache-control') ?? '')) {
           throw new Error('Missing asset has a persistent cache policy');
         }

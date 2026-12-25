@@ -15,8 +15,15 @@ beforeAll(async () => {
 
 it('整站构建可独立加载模型、运行库、布料 Worker 与字体，摄像头运行库和安装包一致', async () => {
   // 其他版本的脚本 URL 不得匹配本版本的一年缓存规则。
-  const paths = files.get('/_headers').toString().split('\n').filter(line => line.startsWith('/'));
+  const rules = files.get('/_headers').toString().trim().split('\n\n');
+  const paths = rules.filter(rule => rule.includes('Cache-Control:')).map(rule => rule.split('\n')[0]);
   expect(paths.sort()).toEqual([...files.keys()].filter(path => path.startsWith('/assets/')).sort());
+  for (const pattern of ['/assets/*', '/models/*']) {
+    const rule = rules.find(rule => rule.startsWith(pattern + '\n'));
+    expect(rule).toContain('! Access-Control-Allow-Origin');
+    expect(rule).toContain('Cross-Origin-Resource-Policy: same-origin');
+    expect(rule).not.toContain('Cache-Control:');
+  }
   const html = files.get('/index.html').toString();
   const entry = files.get(html.match(/<script type="module"[^>]*src="([^"]+)"/)[1]).toString();
   expect(html).not.toContain('importmap');

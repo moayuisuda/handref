@@ -61,11 +61,15 @@ function assetHeaders(): Plugin {
     apply: 'build',
     enforce: 'post',
     generateBundle(_, bundle) {
-      const rules = Object.keys(bundle)
+      // Pages defaults to wildcard CORS. Block cross-origin reads and no-cors
+      // embeds without tying the build to a production or preview hostname.
+      const sameOrigin = ['/assets/*', '/models/*'].map(path =>
+        `${path}\n  ! Access-Control-Allow-Origin\n  Cross-Origin-Resource-Policy: same-origin\n`);
+      const cache = Object.keys(bundle)
         .filter((path) => path.startsWith('assets/'))
         .sort()
         .map((path) => `/${path}\n  Cache-Control: public, max-age=31536000, immutable\n`);
-      this.emitFile({ type: 'asset', fileName: '_headers', source: rules.join('\n') });
+      this.emitFile({ type: 'asset', fileName: '_headers', source: [...sameOrigin, ...cache].join('\n') });
     },
   };
 }
