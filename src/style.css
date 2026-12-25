@@ -260,7 +260,7 @@ body {
   background: var(--divider);
 }
 
-.cloth-dialog {
+.app-dialog {
   width: min(360px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   padding: 20px;
@@ -271,9 +271,9 @@ body {
   box-shadow: var(--shadow-float);
 }
 
-.cloth-dialog::backdrop { background: #0004; }
+.app-dialog::backdrop { background: #0004; }
 
-.cloth-dialog h2 {
+.app-dialog h2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -282,8 +282,8 @@ body {
   font-weight: 600;
 }
 
-.cloth-dialog h2 span,
-.cloth-dialog p {
+.app-dialog h2 span,
+.app-dialog p {
   margin: 0;
   color: var(--text-3);
   font-size: 13px;
@@ -306,7 +306,7 @@ body {
   color: var(--danger);
 }
 
-.cloth-dialog footer {
+.app-dialog footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;

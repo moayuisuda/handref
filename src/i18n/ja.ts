@@ -1,6 +1,12 @@
 import type { Messages } from '../i18n';
 
 export const ja: Messages = {
+  update: {
+    title: '新しいバージョンがあります',
+    current: '現在のバージョン',
+    later: '後で通知',
+    view: '新版を見る',
+  },
   app: {
     title: 'HandRef · 手のポーズと服の作画資料',
     subject: '描く対象',

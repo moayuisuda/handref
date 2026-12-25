@@ -46,6 +46,8 @@ Compatibility mode still uses WebGPU. If the browser exposes `navigator.gpu` but
 
 HandRef bundles the viewer, models, fonts, MediaPipe runtime, and cloth worker in a Tauri app. It runs offline using WKWebView on macOS or Edge WebView2 on Windows. Install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) before going offline if it is missing. Clothing requires WebGPU in a worker. On Mac, use a system with WebKit 26 or later. Hand posing works independently of WebGPU.
 
+The window title and About page show the installed desktop version. When online, the app checks GitHub for a newer stable release at startup or when it regains focus, at most once a day after a successful check. Dismissing the prompt silences that release for seven days. Updates are installed manually. The viewer and local saves work without a connection.
+
 The desktop app keeps its own local saves. Poses saved on the website or in the previous Electron app remain in their original profiles. Switching to Tauri does not transfer them.
 
 Install stable Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. From the repository root, after the initial `npm ci`, run

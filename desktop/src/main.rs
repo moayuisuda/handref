@@ -25,7 +25,10 @@ fn navigate(url: &tauri::Url) -> bool {
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            let version = app.package_info().version.to_string();
             let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .title(format!("HandRef v{version}"))
+                .initialization_script(format!("window.handrefVersion = '{version}';"))
                 .on_navigation(navigate)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 // WKWebView cancels <a download> unless a handler is registered.

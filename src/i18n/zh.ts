@@ -1,4 +1,10 @@
 export const zh = {
+  update: {
+    title: '发现新版本',
+    current: '当前版本',
+    later: '稍后提醒',
+    view: '查看新版',
+  },
   app: {
     title: 'HandRef · 手势与服装绘画参考',
     subject: '参考对象',

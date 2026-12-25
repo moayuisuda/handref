@@ -1,6 +1,12 @@
 import type { Messages } from '../i18n';
 
 export const en: Messages = {
+  update: {
+    title: 'Update available',
+    current: 'Current version',
+    later: 'Remind me later',
+    view: 'View release',
+  },
   app: {
     title: 'HandRef · Hand Poses and Clothing for Artists',
     subject: 'Subject',

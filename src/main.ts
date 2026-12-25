@@ -1,3 +1,4 @@
+import { watchForUpdates } from '../desktop/updates';
 import { SubjectModels } from './app/SubjectModels';
 import { App } from './app/App';
 import { FreezeTimer } from './app/FreezeTimer';
@@ -72,6 +73,7 @@ mountTopBar(store, document.querySelector<HTMLElement>('.top-bar')!, choose);
 loading.replaceChildren(message, retry);
 window.dispatchEvent(new Event('handref:ready'));
 void choose(initial);
+if (window.handrefVersion) watchForUpdates(window.handrefVersion, () => MESSAGES[store.get().locale].update);
 
 // 模型就绪才提交选择，下载失败时不会保存错误的主体和上一场景的镜头。
 async function choose(next: Subject) {

@@ -23,6 +23,9 @@ body {
 }
 
 .about-nav h1 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 auto 0 0;
   font-size: 17px;
   font-weight: 650;
@@ -32,6 +35,11 @@ body {
 .about a {
   color: var(--text);
   text-underline-offset: 3px;
+}
+
+.about-nav .version {
+  font: 13px var(--font-mono);
+  color: var(--text-3);
 }
 
 .about-nav a {

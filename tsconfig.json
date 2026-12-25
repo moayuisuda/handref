@@ -13,5 +13,5 @@
     "resolveJsonModule": true,
     "types": ["vite/client", "@webgpu/types"]
   },
-  "include": ["src"]
+  "include": ["src", "desktop/*.ts"]
 }

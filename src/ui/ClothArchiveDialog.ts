@@ -8,7 +8,7 @@ export function chooseClothArchive(locale: Locale, action: ArchiveAction, kind: 
   const m = MESSAGES[locale].garment;
   const labels = m.archiveDialog;
   const title = h('h2', { id: 'cloth-dialog-title' }, m[action], h('span', {}, m.kinds[kind]));
-  const dialog = h('dialog', { class: 'cloth-dialog', 'aria-labelledby': title.id });
+  const dialog = h('dialog', { class: 'app-dialog cloth-dialog', 'aria-labelledby': title.id });
   const cancel = h('button', { type: 'button', class: 'button' }, labels.cancel);
   const actions = h('footer', {}, cancel);
   const form = h('form', {}, title);
