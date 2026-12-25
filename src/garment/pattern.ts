@@ -118,19 +118,22 @@ function buildTop(spec: TopSpec, figure: Figure, body: BodyShape, frames: TorsoF
     : { fasteners: [], overlap: new Uint32Array() };
 
   // 分层后再记录位置和蒙皮，衣身和袖窿共用点始终绑定躯干，避免举手牵起腰侧。
+  // 有袖时袖窿被套在手臂上的袖子带着走，绑定包含三角肌。无袖时袖窿不受手臂牵引，只绑定胸廓与骨盆，
+  // 否则举手时腋下的后挡随三角肌翻向外侧，把袖窿和侧缝顶离身体。
   points.forEach((p, i) => p.toArray(mesh.positions, i * 3));
+  const { sleeve } = spec;
+  const bodice = sleeve ? body.parts.trunk : body.parts.core;
   const binding = new Uint32Array(points.length).fill(body.parts.all);
   draft.panels.forEach(({ chart }, i) => {
-    if (chart instanceof TorsoChart) for (const v of panels[i].vertices) binding[v] = body.parts.trunk;
+    if (chart instanceof TorsoChart) for (const v of panels[i].vertices) binding[v] = bodice;
   });
   const hang = fitted(points, body, binding);
   // 没有袖头且未到手腕的袖筒可沿手臂自由滑动。保留袖窿共用点的衣身约束，
   // 其余袖布靠接缝、面料张力和接触传力，避免举手时被逐点拉回蒙皮位置。
-  const { sleeve } = spec;
   if (sleeve && !sleeve.band && sleeve.reach.arm < SLEEVE_LENGTH.max) {
     draft.panels.forEach(({ chart }, i) => {
       if (!(chart instanceof SleeveChart)) return;
-      for (const v of panels[i].vertices) if (binding[v] !== body.parts.trunk) hang.leash[v] = -1;
+      for (const v of panels[i].vertices) if (binding[v] !== bodice) hang.leash[v] = -1;
     });
   }
   const buttons = split ? Uint32Array.from(fasteners, (f) => f.center) : placeButtons(heights, mesh.positions);

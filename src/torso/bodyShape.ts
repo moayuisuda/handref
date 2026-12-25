@@ -60,6 +60,8 @@ export interface BodyParts {
   all: number;
   /** 躯干与肩（不含手臂、腿） */
   trunk: number;
+  /** 躯干去掉三角肌：不随手臂转动的部分 */
+  core: number;
   /** 各侧的手臂（上臂、前臂），或腿（大腿、小腿、脚） */
   limb: Record<HandSide, number>;
   /** 各侧整条手臂，连同三角肌：袖子裹着的部分 */
@@ -88,6 +90,7 @@ export const bodyParts = perFigure((figure): BodyParts => {
     arm: { left: arm('left'), right: arm('right') },
     all: maskOf(figure, () => true),
     trunk,
+    core: maskOf(figure, (p) => JOINT_SIDE[p.joint] === null),
     limb: { left, right },
     presses:
       figure.half === 'lower'

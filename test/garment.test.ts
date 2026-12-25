@@ -847,6 +847,29 @@ describe('上衣的布料模拟', () => {
     }
   }, 120000);
 
+  it('女款标准无袖衬衫调挺后举手，侧缝仍垂在身侧，不被抬起的手臂顶开', async () => {
+    const spec = sizedGarment(garmentSpec('shirt', 'regular', 'female'), null, SLEEVE_LENGTH.min) as TopSpec;
+    const mesh = buildGarment(spec);
+    const fabric = tunedFabric(spec, { stiffness: STIFFNESS_RANGE.max, sharpness: spec.fabric.sharpness });
+    const cloth = new ClothSimulation(gpu, mesh, fabric, 1);
+    try {
+      await cloth.prepareStanding(new Vector3(0, -9.8, 0));
+      await simulate(cloth, standingAngles(mesh.figure), [[torsoAnglesById('raise'), 7, 300]]);
+      // 抬起的右臂一侧，从腰到袖窿底的侧缝。
+      const waist = mesh.figure.rest[torsoJoint('chest')].y;
+      const seam = [...mesh.pinned.keys()].filter((v) => {
+        const [x, y, z] = mesh.positions.subarray(v * 3);
+        return x < 0 && Math.abs(z - TORSO_AXIS_Z) < 1e-6 && y >= waist && y <= spec.armhole.depth;
+      });
+      expect(seam.length).toBeGreaterThan(1);
+      const gaps = seam.map((v) => cloth.body.distance(...(cloth.positions.subarray(3 * v, 3 * v + 3) as unknown as [number, number, number])));
+      expect(Math.max(...gaps)).toBeLessThan(0.05);
+      expect(inside(cloth)).toBe(0);
+    } finally {
+      cloth.dispose();
+    }
+  }, 60000);
+
   it.each(shirts)('短袖有两个自由开口，垂臂和举手时都留在上臂且不穿进人台（%s %s）', async (figure, fit) => {
     const spec = sizedGarment(garmentSpec('shirt', fit, figure), null, 0.75);
     const mesh = buildGarment(spec);
