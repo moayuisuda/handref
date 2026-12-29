@@ -7,7 +7,7 @@ execFileSync('./gradlew', ['assembleRelease'], { cwd: 'android', stdio: 'inherit
 
 const release = 'android/app/build/outputs/apk/release/';
 const { elements: [{ outputFile, versionName }] } = JSON.parse(readFileSync(release + 'output-metadata.json'));
-// The About page links to the latest release by name, so the file name carries no version.
+// The release in the download address already carries the version, and the README links to the latest one by file name.
 const file = 'HandRef-android.apk';
 mkdirSync('out', { recursive: true });
 copyFileSync(release + outputFile, 'out/' + file);

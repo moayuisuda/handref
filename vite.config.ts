@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+import { apk } from './desktop/version.ts';
 import { languages, LOCALES } from './src/i18n/locales.ts';
 import { trackingAssets } from './scripts/trackingAssets.ts';
 import type { Plugin } from 'vite';
@@ -70,6 +71,14 @@ function pageLanguage(): Plugin {
   };
 }
 
+/**
+ * 说明页的安卓下载地址带版本号。若各版共用一个地址，代理续传时不核对文件是否换过，
+ * 发布前没下完的旧包会接上新包的内容，安装时报没有签名。
+ */
+function apkLink(): Plugin {
+  return { name: 'apk-link', transformIndexHtml: (html) => html.replace('%APK_URL%', apk(version)) };
+}
+
 // Pages 按请求路径应用缓存规则。只给本次构建实际生成的静态资源长缓存，
 // 避免部署交替期间，旧版本把新版本尚不存在的脚本缓存为错误页面。
 function assetHeaders(): Plugin {
@@ -94,7 +103,7 @@ function assetHeaders(): Plugin {
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
   worker: { plugins: () => [compactWgsl()] },
-  plugins: [publicFiles(), trackingAssets(), pageLanguage(), assetHeaders()],
+  plugins: [publicFiles(), trackingAssets(), pageLanguage(), apkLink(), assetHeaders()],
   // 构建的页面：工具与说明页（bench 等开发工具页不参与构建）
   build: {
     sourcemap: false,
