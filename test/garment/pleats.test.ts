@@ -9,7 +9,7 @@ import { gpu } from '../gpu';
 import { selfCrossings } from '../selfIntersection';
 import { framesOf, specOf, meshOf } from './fixtures';
 import { foldDirections, creaseTurn } from './measure';
-import { simulate } from './playback';
+import { playPreset, simulate, standUp } from './playback';
 
 function foldedShare(x: Float32Array, mesh: GarmentMesh): number {
   return foldDirections(x, mesh).filter((d) => d === 1).length / mesh.folds.length;
@@ -92,6 +92,18 @@ describe('下装的布料模拟', () => {
     expect(foldedShare(cloth.positions, mesh)).toBeGreaterThan(0.9);
     await simulate(cloth, upright, [[sit, 5, 120], [upright, 5, 240]]);
     expect(foldedShare(cloth.positions, mesh)).toBeGreaterThan(0.9);
+  });
+
+  it.each(['seiza', 'squat'])('长百褶裙的裙摆落地堆叠时，被压扁的布层不相穿（%s）', async (pose) => {
+    const spec = resizePleats(specOf('pleated') as PleatedSpec, 82);
+    const mesh = buildGarment(spec);
+    const cloth = new ClothSimulation(gpu, mesh, spec.fabric);
+    try {
+      await playPreset(cloth, await standUp(cloth, spec.fabric), pose, 60, 200);
+      expect(selfCrossings(cloth.positions, mesh.index)).toEqual([]);
+    } finally {
+      cloth.dispose();
+    }
   });
 
   it.each(['pleated', 'skirt'] as const)('风从左边吹来，裙摆飘向右边，风停后落回原处、静止（%s）', async (kind) => {

@@ -59,6 +59,8 @@ body {
   /* iOS 主屏幕应用从吸顶栏取状态栏底色。保留网格占位，避免系统渐变模糊盖住导航。 */
   position: sticky;
   top: 0;
+  /* 设置浮层挂在顶栏里，要盖住画面和画面上的加载、倒计时 */
+  z-index: 4;
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
@@ -159,6 +161,7 @@ body {
 
 .viewport-notice a {
   color: inherit;
+  white-space: nowrap;
 }
 
 .viewport-notice textarea {
@@ -171,28 +174,26 @@ body {
   -webkit-touch-callout: default;
 }
 
-/* 顶栏下方的短消息（ui/message.ts），几秒后消失 */
-.message {
+/* 顶栏下方的新版本提示，几秒后消失，只在桌面和安卓应用里出现 */
+.update-message {
   position: absolute;
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   gap: 12px;
-  width: max-content;
-  max-width: calc(100% - 32px);
   padding: 9px 16px;
+  white-space: nowrap;
 }
 
-.message a {
-  flex: none;
+.update-message a {
   color: var(--focus);
   text-decoration: none;
 }
 
 .toolbar,
 .viewport-notice,
-.message,
+.update-message,
 .cloth-status,
 .cloth-tools {
   background: var(--panel);
@@ -711,10 +712,12 @@ button {
 
 /* 设置浮层：挂在顶栏右下角，画面仍看得见 */
 .settings {
+  position: fixed;
   inset: calc(var(--top-bar) + 8px) var(--gutter) auto auto;
   width: min(320px, calc(100vw - 2 * var(--gutter)));
   max-height: calc(100dvh - var(--top-bar) - 20px);
   margin: 0;
+  overflow: auto;
   /* 其余三边由 section-body 留白 */
   padding: 20px 0 0;
   border: 0;

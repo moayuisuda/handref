@@ -50,14 +50,13 @@ it('浏览器拒绝持久缓存时摄像头仍可下载，网络响应不完整�
 
 it('Worker 脚本加载失败后结束准备状态，重试新建 Worker，忽略旧响应', async () => {
   const workers: Worker[] = [];
-  vi.stubGlobal('location', { search: '' });
   vi.stubGlobal('Worker', class {
     postMessage = vi.fn();
     terminate = vi.fn();
     constructor() { workers.push(this as unknown as Worker); }
   });
   const unavailable = vi.fn();
-  const client = new ClothClient({ grab: () => null, dressed: vi.fn(), stepped: vi.fn(), unavailable, software: vi.fn(), lost: vi.fn() });
+  const client = new ClothClient({ grab: () => null, dressed: vi.fn(), stepped: vi.fn(), unavailable, lost: vi.fn() });
   const dress = () => client.dress({
     kind: 'shirt', upperFigure: 'female', fit: 'regular', sleeve: 2,
     pleatedLength: null, tuning: defaultTuning('shirt'), unbuttoned: 0, detail: 1,

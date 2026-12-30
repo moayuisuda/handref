@@ -39,13 +39,13 @@ The app includes the models and precomputed fitting data it needs. Running it re
 | --- | --- |
 | 3D viewer and hand presets | A browser with WebGL 2 |
 | Camera tracking | Camera permission on localhost or HTTPS. MediaPipe processes frames locally. |
-| Garment simulation | WebGPU, or WebAssembly SIMD where WebGPU is unavailable. HandRef tries high-performance, default, and compatibility adapters in turn, then the CPU. |
+| Garment simulation | A WebGPU adapter available to a worker. HandRef tries high-performance, default, and compatibility adapters in turn. |
 
-Without a usable adapter, [src/garment/cpu](src/garment/cpu) compiles the same WGSL shaders to WebAssembly and runs them on up to four CPU threads. Threads need the cross-origin isolation headers from [vite.config.ts](vite.config.ts); where the page is not isolated, as in the Android and desktop apps, one thread does the work. Folds match the GPU, but clothing moves slower, so these devices start at the Performance detail setting. Add `?cpu` to the address to see this mode on a machine that has WebGPU.
+Compatibility mode still uses WebGPU. If the browser exposes `navigator.gpu` but returns no adapter, clothing is unavailable. Hand posing remains usable.
 
 ## Offline desktop app
 
-HandRef bundles the viewer, models, fonts, MediaPipe runtime, and cloth worker in a Tauri app. It runs offline using WKWebView on macOS or Edge WebView2 on Windows. Install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) before going offline if it is missing. Clothing runs fastest with WebGPU, which on Mac needs WebKit 26 or later.
+HandRef bundles the viewer, models, fonts, MediaPipe runtime, and cloth worker in a Tauri app. It runs offline using WKWebView on macOS or Edge WebView2 on Windows. Install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) before going offline if it is missing. Clothing requires WebGPU in a worker. On Mac, use a system with WebKit 26 or later. Hand posing works independently of WebGPU.
 
 The window title and About page show the installed desktop version. When online, the app checks GitHub for a newer stable release at startup or when it regains focus, at most once a day after a successful check. Dismissing the prompt silences that release for seven days. Updates are installed manually. The viewer and local saves work without a connection.
 
@@ -75,7 +75,7 @@ Maintainers can run **Desktop release** from `main` in GitHub Actions. It builds
 
 ## Android app
 
-[Download the latest APK](https://github.com/moayuisuda/handref/releases/latest/download/HandRef-android.apk). It requires Android 10 or later. Clothing runs fastest with an up-to-date Android System WebView that provides WebGPU, which most devices do from Android 12.
+[Download the latest APK](https://github.com/moayuisuda/handref/releases/latest/download/HandRef-android.apk). It requires Android 10 or later. Clothing also requires an up-to-date Android System WebView with WebGPU, which most devices provide from Android 12.
 
 The app in `mobile/` wraps the same `dist/` with Capacitor and runs offline. It saves captures to Pictures/HandRef and keeps its own local saves. Its version comes from `desktop/Cargo.toml`, and it uses the same update check as the desktop app, but its update link downloads the new APK through the proxy below.
 
@@ -112,7 +112,7 @@ The build type-checks the application and writes a static site to `dist/`. Serve
 
 Tracking tests run without a camera. Cases that require [local recordings or held-out poses](bench/README.md) run only when their input files are present. Both trained hand models ship with the app.
 
-The cloth tests run the application’s WGSL shaders through Dawn in Node.js. Run them on a machine with a working WebGPU adapter. Set `CLOTH_DEVICE=cpu` to run the garment tests on the CPU device instead. The optional CPU benchmark has its own installation and runs separately.
+The cloth tests run the application’s WGSL shaders through Dawn in Node.js. Run them on a machine with a working WebGPU adapter. The optional CPU benchmark has its own installation and runs separately.
 
 ## Evaluation
 
@@ -133,7 +133,7 @@ Choose a method based on what you want to measure.
 | --- | --- |
 | [src/app](src/app) · [src/ui](src/ui) · [src/i18n](src/i18n) | Scene controllers, interactions, and translations |
 | [src/hand](src/hand) · [src/tracking](src/tracking) | Hand rigs, skinning, MediaPipe observations, and pose fitting |
-| [src/torso](src/torso) · [src/garment](src/garment) | Body geometry, garment patterns, worker, and WebGPU solver with its CPU device |
+| [src/torso](src/torso) · [src/garment](src/garment) | Body geometry, garment patterns, worker, and WebGPU solver |
 | [src/render](src/render) · [src/math](src/math) | Camera, lighting, shading, geometry, and fitting utilities |
 | [public](public) · [scripts](scripts) | Static assets, build tooling, and offline generation |
 | [desktop](desktop) | Tauri entry point, embedded resources, packaging, and GPU checks |

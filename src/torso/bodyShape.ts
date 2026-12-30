@@ -220,7 +220,7 @@ export class BodyShape {
   constructor(
     private readonly figure: Figure,
     readonly crevice = 0,
-    private readonly underfoot = 2 * crevice,
+    readonly underfoot = 2 * crevice,
   ) {
     this.parts = bodyParts(figure);
     this.crevices = createCrevices(figure);
@@ -293,33 +293,53 @@ export class BodyShape {
     c.into.addVectors(upper, fore).normalize();
   }
 
-  /** 深屈膝时，让臀部和大腿的显示网格为夹住的布留出与碰撞体相同的空间。 */
-  compressThighs(rest: ArrayLike<number>, posed: Float32Array): void {
+  /**
+   * 屈膝时，显示网格也让出碰撞体给布留的位置，否则皮肉会从裤子里顶出来：膝窝里夹布的那条缝（见 Crevice），
+   * 大腿、臀和小腿各退到自己的一侧；跪着时膝盖和小腿与地面之间垫着的布。脚常露在外面，保持原来的形状
+   */
+  makeRoomAtKnees(rest: ArrayLike<number>, posed: Float32Array): void {
     for (const c of this.crevices) {
-      if (!c.leg || c.width <= this.crevice) continue;
+      if (!c.leg || !c.width) continue;
       const knee = this.figure.rest[c.bend];
-      const fold = c.width / this.crevice - 1;
-      const reach = 4 * c.width;
       for (let i = 0; i < posed.length; i += 3) {
-        if (rest[i] * knee.x < 0 || rest[i + 1] <= knee.y) continue;
-        const x = posed[i], y = posed[i + 1], z = posed[i + 2];
-        const offset = relative.set(x, y, z).sub(c.at);
-        const into = offset.dot(c.into);
-        const blend = ankleBlend(c, into);
-        if (!blend) continue;
-        const mask = this.nearby(x, y, z, reach);
-        if (!meets(mask, c.distal) || !meets(mask, c.proximal)) continue;
-        const thigh = this.union(without(mask, this.shins)), shin = this.union(common(mask, this.shins));
-        const plane = c.width - offset.dot(c.across);
-        const depth = MathUtils.lerp(plane, compressedDistance(thigh, shin, c.width), blend);
-        if (depth <= 0) continue;
-        // 只在小腿和脚跟靠近时压缩，接触区边缘随间距平滑恢复。
-        const shift = depth * fold * MathUtils.smoothstep(blend, 0, 0.5) * (1 - MathUtils.smoothstep(shin, reach / 2, reach));
-        posed[i] += c.across.x * shift;
-        posed[i + 1] += c.across.y * shift;
-        posed[i + 2] += c.across.z * shift;
+        if (rest[i] * knee.x < 0) continue;
+        const below = (knee.y - rest[i + 1]) / c.length;
+        const covered = 1 - MathUtils.smoothstep(below, 0.8, 1);
+        if (!covered) continue;
+        this.leaveCrevice(c, below < 0 ? 1 : -1, covered, posed, i);
+        posed[i + 1] += Math.max(this.underfoot + INSET - posed[i + 1], 0) * covered;
       }
     }
+  }
+
+  /** 把一点退到夹缝自己的一侧。side：大腿一侧为 1，小腿一侧为 -1；share 为退让的比例 */
+  private leaveCrevice(c: Crevice, side: 1 | -1, share: number, posed: Float32Array, i: number): void {
+    const x = posed[i], y = posed[i + 1], z = posed[i + 2];
+    const offset = relative.set(x, y, z).sub(c.at);
+    const into = offset.dot(c.into);
+    if (into <= 0) return;
+    const width = c.width + INSET;
+    // across 从小腿指向大腿
+    const height = side * offset.dot(c.across);
+    // 缝从膝盖起逐渐张开。已越过中分面的点也从零开始退回，否则在缝的起点会突然跳开
+    const own = height > 0 ? height : height * MathUtils.smoothstep(into, 0, width);
+    // 膝弯最里面，两侧之间的皮肤横在缝口：先朝膝盖退到缝的尖上，不然只是把它撑开，仍挡在布前面
+    const inward = Math.max(into - Math.max(own, 0), 0) * (1 - MathUtils.smoothstep(into, width, 1.5 * width));
+    const plane = Math.min(width, into - inward) - own;
+    const blend = ankleBlend(c, into);
+    if (plane <= 0 && !inward && !blend) return;
+    const reach = 4 * width;
+    const mask = this.nearby(x, y, z, reach);
+    if (!meets(mask, c.distal) || !meets(mask, c.proximal)) return;
+    const thigh = this.union(without(mask, this.shins)), shin = this.union(common(mask, this.shins));
+    const [near, other] = side > 0 ? [thigh, shin] : [shin, thigh];
+    const depth = MathUtils.lerp(plane, compressedDistance(near, other, width), blend);
+    // 两侧离远了不必再让
+    const yielding = share * (1 - MathUtils.smoothstep(other, reach / 2, reach));
+    const shift = side * Math.max(depth, 0) * yielding, back = inward * yielding;
+    posed[i] += c.across.x * shift - c.into.x * back;
+    posed[i + 1] += c.across.y * shift - c.into.y * back;
+    posed[i + 2] += c.across.z * shift - c.into.z * back;
   }
 
   /**

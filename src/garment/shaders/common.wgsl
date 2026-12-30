@@ -68,14 +68,6 @@ struct Move {
   own: vec3f,
 }
 
-/** 手臂的一段圆台：两端的球心与半径，这一帧开始时（A、B）与结束时（toA、toB） */
-struct Limb {
-  A: vec4f,
-  B: vec4f,
-  toA: vec4f,
-  toB: vec4f,
-}
-
 /** 一组约束在缓冲里的范围，或第几个子步 */
 struct Range {
   start: u32,

@@ -691,6 +691,8 @@ const trousers: TrousersSpec = {
   hem: -0.055,
   crease: 0.8 * RIGHT_ANGLE,
   cell: 0.017,
+  // 膝弯处转得很急，再粗布就从腿里斜穿过去
+  coarsest: 0.023,
   fabric: FABRICS.trousers,
   quilting: null,
 };

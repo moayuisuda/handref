@@ -312,7 +312,7 @@ export class ClothSimulation {
     const moving = this.prepare(dt, wind, null);
     const landed = !moving ? await this.solver.finish() : await this.solver.stream(dt, gravity, this.body);
     if (landed) {
-      this.rest.observe(this.solver.positions, stepDuration(dt));
+      this.rest.observe(this.solver.positions);
       this.show(landed);
     }
     return moving || landed !== null;
@@ -322,7 +322,7 @@ export class ClothSimulation {
   private async advance(gravity: Vector3, dt: number, wind: WindState, grab: ClothGrab | null): Promise<boolean> {
     if (!this.prepare(dt, wind, grab)) return false;
     await this.solver.step(dt, gravity, this.body, this.grip?.data);
-    this.rest.observe(this.solver.positions, stepDuration(dt));
+    this.rest.observe(this.solver.positions);
     return true;
   }
 

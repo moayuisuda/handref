@@ -44,6 +44,8 @@ export const FABRIC_ID = BUTTON_ID + 1;
 export interface DressedGarment {
   /** 夹层单侧留给布料的空间（米），人台蒙皮与求解器共用。 */
   crevice: number;
+  /** 贴地的腿下面留给布料的高度（米），同样共用 */
+  underfoot: number;
   index: Uint32Array;
   parts: GarmentPart[];
   uv: Float32Array;
@@ -105,13 +107,7 @@ export type ClothRequest =
 
 /** 只传递可跨线程复制的诊断数据，界面按当前语言提供处理建议。 */
 export interface ClothFailure {
-  reason: 'worker' | 'simulation';
-  detail: string;
-}
-
-/** 不用 WebGPU 的原因：不是安全连接，浏览器没有提供，没有适配器，设备创建失败，着色器编译失败，网址指定用 CPU（?cpu） */
-export interface GpuProblem {
-  reason: 'insecure' | 'unsupported' | 'adapter' | 'device' | 'pipeline' | 'disabled';
+  reason: 'worker' | 'insecure' | 'unsupported' | 'adapter' | 'device' | 'pipeline' | 'simulation';
   detail: string;
 }
 
@@ -124,8 +120,6 @@ export type ClothResponse =
   /** 换成指定布形后的样子；网格不同、不能用时 frame 为 null */
   | { type: 'restored'; id: number; frame: DressedFrame | null }
   | { type: 'unavailable'; id: number; failure: ClothFailure }
-  /** 改由 CPU 计算。这次的衣服没有做，等主线程按 CPU 的默认精度重新发来 */
-  | { type: 'software'; problem: GpuProblem }
   /** 显卡设备丢失（驱动重启、系统休眠），要重新穿上 */
   | { type: 'lost' };
 

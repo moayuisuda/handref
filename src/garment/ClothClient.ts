@@ -1,5 +1,5 @@
 import type { TorsoFrames } from '../torso/skeleton';
-import { poseArrays, type ClothFailure, type ClothShape, type GpuProblem, type DressOptions, type ClothGrab, type ClothRequest, type ClothRestart, type ClothResponse, type Restore, type DressedFrame, type DressedGarment } from './clothProtocol';
+import { poseArrays, type ClothFailure, type ClothShape, type DressOptions, type ClothGrab, type ClothRequest, type ClothRestart, type ClothResponse, type Restore, type DressedFrame, type DressedGarment } from './clothProtocol';
 import type { FabricTuning } from './garments';
 import type { WindState } from './Wind';
 
@@ -9,8 +9,6 @@ export interface ClothListener {
   dressed(garment: DressedGarment, frame: DressedFrame, restored?: DressedFrame): void;
   stepped(frame: DressedFrame | null, immediate: boolean): void;
   unavailable(failure: ClothFailure): void;
-  /** 改由 CPU 计算，默认精度随之改变，衣服要重新穿上 */
-  software(problem: GpuProblem): void;
   /** 显卡设备丢失，衣服要重新穿上 */
   lost(): void;
 }
@@ -37,9 +35,7 @@ export class ClothClient {
   constructor(private readonly listener: ClothListener) {}
 
   private open(): Worker {
-    // 网址带 ?cpu 时不用显卡，在有 WebGPU 的设备上也能查看由 CPU 计算的效果。用线程的名字告诉 cloth.worker.ts
-    const name = new URLSearchParams(location.search).has('cpu') ? 'cpu' : 'gpu';
-    const worker = new Worker(new URL('./cloth.worker.ts', import.meta.url), { type: 'module', name });
+    const worker = new Worker(new URL('./cloth.worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }: MessageEvent<ClothResponse>) => {
       if (this.worker === worker) this.receive(data);
     };
@@ -121,10 +117,6 @@ export class ClothClient {
   private receive(data: ClothResponse): void {
     if (data.type === 'lost') {
       this.listener.lost();
-      return;
-    }
-    if (data.type === 'software') {
-      this.listener.software(data.problem);
       return;
     }
     if (data.id !== this.id) return;

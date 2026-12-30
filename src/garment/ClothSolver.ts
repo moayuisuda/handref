@@ -6,7 +6,7 @@ import { fromWords } from '../torso/partSet';
 import { copyFrames, createFrames, type TorsoFrames } from '../torso/skeleton';
 import { BOARD, STOOL } from '../torso/stool';
 import { BodyField } from './BodyField';
-import { GRID_TABLE, gridBytes, type BoundKernel, type ClothGpu, type KernelName } from './clothGpu';
+import { GRID_TABLE, gridBytes, SEARCH_LANES, type BoundKernel, type ClothGpu, type KernelName } from './clothGpu';
 import { NO_VERTEX, weaveElements, clothTopology, vertexInverseMass, type ClothPattern, type Edges, type Group, type Hinges } from './clothTopology';
 import type { Fabric } from './garments';
 import { GRIP_SPEED, MAX_SUBSTEPS, SUBSTEP, stepDuration } from './clothTime';
@@ -42,8 +42,11 @@ const TOGETHER = 4;
 const TOGETHER_FIRST = 16;
 /** 上装贴身绑定，袖料在每个子步都从手臂的位移出发。 */
 const SLEEVE_PASSES = 6;
-/** 已近于 selfDistance 的两层布，每子步最多推开这么多（米） */
-const RECOVERY = 1e-4;
+/**
+ * 已近于 selfDistance 的两层布，每子步最多推开这么多（米）。裙摆砸到地上，叠着的几层被一起压扁，要赶在间隙缩到
+ * 舍入误差以下之前撑开，否则布会翻到另一侧；太大则推开的速度过快，给布注入能量
+ */
+const RECOVERY = 2e-3;
 /** 已经穿插的布，每子步沿交线缩短的方向移动这么多（米） */
 const UNTANGLE = 3e-4;
 /** 接触和穿插缓冲的基础容量 */
@@ -479,7 +482,7 @@ export class ClothSolver {
 
   /** 一帧的全部计算 */
   private encode(pass: GPUComputePassEncoder, substeps: number, interval: number, follow: boolean, seated: boolean, drive: 'grab' | 'lift' | undefined): void {
-    const { passes, count, faceCount, edges, gpu: { searchLanes } } = this;
+    const { passes, count, faceCount, edges } = this;
     // 同一约束各颜色组只换绑定，流水线保持不变。
     let active: GPUComputePipeline | undefined;
     const run = ({ pipeline, group }: BoundKernel, size: number) => {
@@ -517,14 +520,13 @@ export class ClothSolver {
         }
         if (s === 0) run(passes.clearCrossings, count);
         buildGrid(passes.gridVertices, count);
-        if (passes.limbs) run(passes.limbs.find, faceCount);
         run(passes.findCrowded, count);
         buildGrid(passes.gridFaces, faceCount);
         // 接触守住时不会有新的穿插，漏进去的也要许多帧才退得出来，不必每次查找都把所有边和三角形求交一遍
-        if (s === 0) run(passes.findCrossings, searchLanes * edgeCount);
-        run(passes.findFaceContacts, searchLanes * count);
+        if (s === 0) run(passes.findCrossings, SEARCH_LANES * edgeCount);
+        run(passes.findFaceContacts, SEARCH_LANES * count);
         buildGrid(passes.gridEdges, edgeCount);
-        run(passes.findEdgeContacts, searchLanes * edgeCount);
+        run(passes.findEdgeContacts, SEARCH_LANES * edgeCount);
         run(passes.limitCounts, 1);
       }
       run(passes.integrate[s], count);
@@ -553,7 +555,7 @@ export class ClothSolver {
       // 在逐点推离人台之后：手臂四周各点的切平面朝旁边散开，放在前面会被它们拉回去
       for (const solid of [passes.limbs, seated && passes.board]) {
         for (let k = 0; solid && k < FACE_PASSES; k++) {
-          run(solid.push[s], solid.size);
+          run(solid.push[s], faceCount);
           run(solid.apply, count);
         }
       }
@@ -737,9 +739,8 @@ export class ClothSolver {
       touching: this.buffer(capacity * 16),
       // 长裙在地面堆叠时可同时有数千处边面相交，按边数预留，求解只遍历实际记录。
       crossings: this.buffer(Math.max(MIN_CROSSINGS, edgeCount) * 8),
-      counts: this.buffer(16),
+      counts: this.buffer(8),
       limbs: this.buffer(Math.max(this.limbs, 1) * 64),
-      reached: this.buffer(faceCount * 4),
       sum: this.buffer(perVertex),
       bound: this.buffer(new Uint32Array(count).fill(0xffffffff)),
     };
@@ -747,7 +748,7 @@ export class ClothSolver {
 
   private createPasses(input: ClothInput) {
     const { fasteners: all, open, fabric } = input;
-    const { buffers, edges, hinges, count, faceCount } = this;
+    const { buffers, edges, hinges } = this;
     const bind = (name: KernelName, extra = {}) => this.gpu.bind(name, { ...buffers, ...extra });
     /** 一组小的 uniform，每项 4 个整数 */
     const uniforms = (values: number[][]) => {
@@ -804,9 +805,9 @@ export class ClothSolver {
       release = { kernels: substeps.map((substep) => bind('releaseButtons', { pulls, substep })), count: open.size };
     }
     return {
-      limbs: this.limbs > 0 && { find: bind('findReached'), size: count, push: substeps.map((substep) => bind('pushLimbs', { substep })), apply: bind('applyFaces') },
+      limbs: this.limbs > 0 && { push: substeps.map((substep) => bind('pushLimbs', { substep })), apply: bind('applyFaces') },
       // 布的边比坐板的厚度短时只推顶点就够：不会有边横穿坐板
-      board: this.grounded && edges.length.some((length) => length > BOARD.height) && { size: faceCount, push: substeps.map((substep) => bind('pushBoard', { substep })), apply: bind('applyFaces') },
+      board: this.grounded && edges.length.some((length) => length > BOARD.height) && { push: substeps.map((substep) => bind('pushBoard', { substep })), apply: bind('applyFaces') },
       buttons,
       release,
       clearCrossings: bind('clearCrossings'),

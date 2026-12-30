@@ -9,7 +9,7 @@ import { readPose, sameCut, sameDress, type ClothFailure, type ClothShape, type 
 import { SLEEVE_LENGTH, garmentSpec, sizedGarment, type GarmentKind, type GarmentSpec } from '../garment/garments';
 import { defaultPose, standingAngles } from '../garment/poses';
 import { CALM, type WindState } from '../garment/Wind';
-import { clothDetail, shownCategory, type AppState, type Store } from '../state';
+import { shownCategory, type AppState, type Store } from '../state';
 import type { Seat } from '../torso/stool';
 import type { SkinnedForm } from '../torso/dressForm';
 import { figureFor, type Figure, type FormName } from '../torso/figures';
@@ -143,10 +143,6 @@ export class GarmentController {
         this.model.undress();
         onFailure(failure);
       },
-      software: (problem) => {
-        this.store.update((s) => { s.garment.gpuProblem = problem; });
-        this.retry();
-      },
       lost: () => this.retry(),
     });
   }
@@ -162,7 +158,7 @@ export class GarmentController {
 
   /** 画面上是人台时，状态变化后调用：换人台或衣服立即穿上，版型变了稍后重新穿上（见 update），面料参数当场生效；更新目标姿态与风 */
   sync(s: AppState): void {
-    const { fit, sleeve, tuning, fineTuning, held } = s.garment;
+    const { fit, sleeve, tuning, detail, fineTuning, held } = s.garment;
     const category = shownCategory(s)!;
     const { kind, angles, presetId, seat } = s.garment[category];
     const upperFigure = category === 'upper' ? s.garment.upperFigure : 'female';
@@ -181,7 +177,7 @@ export class GarmentController {
       pleatedLength: kind === 'pleated' ? s.garment.pleatedLength : null,
       tuning: { ...tuning[kind] },
       unbuttoned: kind === 'shirt' ? s.garment.unbuttoned : 0,
-      detail: clothDetail(s.garment),
+      detail,
     };
     const key = foldKey(outfit, angles, seat, this.wind);
     const altered = key !== this.key;
@@ -376,7 +372,7 @@ export class GarmentController {
     return shape ?? 'default';
   }
 
-  /** 设备丢失、改由 CPU 计算或手动重试时，按当前选项重新创建模拟。 */
+  /** 设备丢失或手动重试时，按当前选项重新创建模拟。 */
   retry(): void {
     const outfit = this.pending?.outfit ?? this.worn;
     if (outfit) this.dress(outfit);

@@ -7,6 +7,7 @@ declare const __APP_VERSION__: string;
 /** 仅 Chromium 提供，TypeScript 的 DOM 类型未收录 */
 interface Navigator {
   readonly userAgentData?: {
+    readonly brands: { brand: string; version: string }[];
     getHighEntropyValues(hints: string[]): Promise<{ platform: string; platformVersion?: string; model?: string }>;
   };
 }

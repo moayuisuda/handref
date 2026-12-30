@@ -59,7 +59,7 @@ export class PosedForm {
     const { skin, rest, posed, geometry } = this;
     skin.setPose(frames);
     for (let i = 0; i < rest.length; i += 3) skin.apply(i / 3, rest[i], rest[i + 1], rest[i + 2], false, posed, i);
-    body.compressThighs(rest, posed);
+    body.makeRoomAtKnees(rest, posed);
     geometry.attributes.position.needsUpdate = true;
     geometry.computeVertexNormals();
     let loose: ArrayLike<number> = this.covered;

@@ -13,7 +13,7 @@ const GROUP_SIZE = 64u;
 /** xyz 为各点被带着走的位移。w 在 applyTogether 中清零，推开时标记上一轮没有移动的顶点。 */
 @group(0) @binding(14) var<storage, read_write> led: array<vec4f>;
 @group(0) @binding(4) var<storage, read> contacts: array<vec4u>;
-@group(0) @binding(5) var<storage, read> counts: vec4u;
+@group(0) @binding(5) var<storage, read> counts: vec2u;
 /** 各顶点累加的位移（定点）与推它的接触的权重之和 */
 @group(0) @binding(6) var<storage, read_write> sum: array<atomic<i32>>;
 /** 各顶点这一子步相对 led 最多移动多远（定点） */
@@ -26,7 +26,7 @@ const GROUP_SIZE = 64u;
 @group(0) @binding(12) var<storage, read> faces: array<vec4u>;
 /** 各条边两侧三角形的对角顶点，布的边缘只有一侧，另一个为 NONE */
 @group(0) @binding(13) var<storage, read> opposite: array<vec2u>;
-/** 预测各点移动时的位置，w 为预测了几个子步 */
+/** 上次查找接触时各点的位置 */
 @group(0) @binding(15) var<storage, read> searched: array<vec4f>;
 @group(0) @binding(16) var<storage, read> moves: array<Move>;
 /** 这是第几个子步（从 1 开始） */
@@ -36,9 +36,14 @@ const GROUP_SIZE = 64u;
 @group(0) @binding(19) var<storage, read_write> separationAtStart: array<f32>;
 @group(0) @binding(20) var<storage, read_write> gapAtStart: array<vec4f>;
 
+/** 手臂的一段圆台：两端的球心与半径，这一帧开始时（A、B）与结束时（toA、toB） */
+struct Limb {
+  A: vec4f,
+  B: vec4f,
+  toA: vec4f,
+  toB: vec4f,
+}
 @group(0) @binding(21) var<storage, read> limbs: array<Limb>;
-/** 到下次查找之前手臂可能碰到的三角形，前 counts.z 个有效 */
-@group(0) @binding(22) var<storage, read> reached: array<u32>;
 
 /** 定点的单位：位置 10 纳米，速度 10 微米每秒 */
 const FIXED = 1e8;
@@ -413,11 +418,9 @@ fn slipOff(a: vec4f, b: vec4f, p: vec3f, q: vec3f, r: vec3f) -> Press {
 // 手臂推开布的三角形。人台平时只与布点接触（motion.wgsl）；宽大的袖子被风绷开、或被手腕顶住时，手臂会从几个布点之间钻出去。
 // 布点已隔开一个布厚，这里只要求三角形不陷进手臂
 @compute @workgroup_size(GROUP_SIZE)
-fn pushLimbs(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
-  for (var n = id.x; n < counts.z; n += groups.x * GROUP_SIZE) { pushFace(faces[reached[n]].xyz); }
-}
-
-fn pushFace(f: vec3u) {
+fn pushLimbs(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= params.faceCount) { return; }
+  let f = faces[id.x].xyz;
   let p = x[f.x].xyz;
   let q = x[f.y].xyz;
   let r = x[f.z].xyz;
