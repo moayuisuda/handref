@@ -9,7 +9,7 @@ import type { Standing } from './ClothSolver';
 import type { Cut } from './cut';
 import { garmentSpec, remeshed, sizedGarment, tunedFabric, type GarmentSpec } from './garments';
 import { buildGarment, type GarmentMesh } from './pattern';
-import { bakedPose, bakedStanding } from './baked';
+import { bakedPose, bakedStanding, preloadPoses } from './baked';
 
 /**
  * 布料模拟的 Worker：生成版型网格（几百毫秒）与每帧的模拟（显卡计算，前后的准备在这里）都不占主线程。
@@ -156,6 +156,7 @@ async function handle(data: ClothRequest): Promise<void> {
     // 仅移交刚生成的数组。裁片和配件还会在下次穿衣时复用。
     transfer.push(garment.index.buffer, garment.uv.buffer, garment.joints.buffer, garment.weights.buffer, garment.lineIds.buffer);
     post({ type: 'dressed', id: data.id, garment, frame, restored: restored?.frame }, transfer);
+    preloadPoses(data);
     return;
   }
   if (data.type === 'tune') {

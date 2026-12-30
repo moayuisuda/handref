@@ -114,7 +114,8 @@ it('浴衣直接用预先算好的站姿和默认姿势，调过软硬的也从�
   for (const [id, tuning] of [[1, defaultTuning('yukata')], [2, { ...defaultTuning('yukata'), stiffness: 4 }]] as const) {
     const result = await dress(id, 'yukata', tuning);
     if (result.type !== 'dressed') throw new Error(JSON.stringify(result));
-    expect(fetch).toHaveBeenCalledTimes(2 * id);
+    // 站姿、默认姿势，穿好后再提前取两个姿势
+    expect(fetch).toHaveBeenCalledTimes(4 * id);
     const shapes = [result.frame, result.restored!].map(({ particles }) => Buffer.from(particles.buffer));
     for (const [i, name] of ['standing', 'standClasped'].entries()) expect(shapes[i].equals(readFileSync(`src/garment/baked/yukata-fine-${name}.bin`))).toBe(true);
   }

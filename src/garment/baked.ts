@@ -9,7 +9,7 @@ import { bakedPoses } from './poses';
 
 /**
  * 预先算好的布形：没调过的每件衣服，两档精度，站好时的样子，和 bakedPoses 里各个姿势停稳后的样子，不必现算就能显示。
- * 每个文件是一份求解顶点的坐标（Float32，与版型网格同序），用到才下载，由 npm run bake-garments 用同一套模拟生成；
+ * 每个文件是一份求解顶点的坐标（Float32，与版型网格同序），穿上这件衣服才下载，由 npm run bake-garments 用同一套模拟生成；
  * 改了版型、面料、姿势或求解器要重新生成，test/baked.test.ts 会比对。
  */
 type Level = keyof typeof DETAIL;
@@ -31,8 +31,13 @@ export const bakedFile = (kind: GarmentKind, level: Level, shape: 'standing' | P
 async function load(options: DressOptions, shape: 'standing' | PresetId): Promise<Float32Array | undefined> {
   const level = LEVELS.find((name) => DETAIL[name] === options.detail);
   if (!level || !sameCut(options, defaultDress(options.kind, options.detail))) return;
-  const response = await fetch(bakedFile(options.kind, level, shape)).catch(() => undefined);
-  return response?.ok ? new Float32Array(await response.arrayBuffer()) : undefined;
+  const file = await fetch(bakedFile(options.kind, level, shape)).then((response) => response.ok ? response.arrayBuffer() : undefined).catch(() => undefined);
+  return file && new Float32Array(file);
+}
+
+/** 衣服穿好后先把各个姿势下载到浏览器缓存里，选的时候不必等网络 */
+export function preloadPoses(options: DressOptions): void {
+  for (const preset of bakedPoses(options.kind)) void load(options, preset);
 }
 
 /** 站好的样子，不必从裁片穿一遍 */
