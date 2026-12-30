@@ -7,7 +7,7 @@ import { applyRecord, clothNames, readCloth, writeCloth, type ArchiveAction, typ
 import { foldKey, readFold, writeFold } from '../garment/foldCache';
 import { readPose, sameCut, sameDress, type ClothFailure, type ClothShape, type DressedFrame, type DressedGarment, type DressOptions, type Restore } from '../garment/clothProtocol';
 import { SLEEVE_LENGTH, garmentSpec, sizedGarment, type GarmentKind, type GarmentSpec } from '../garment/garments';
-import { defaultPose, standingAngles } from '../garment/poses';
+import { bakedPoses, standingAngles, standingPose } from '../garment/poses';
 import { CALM, type WindState } from '../garment/Wind';
 import { shownCategory, type AppState, type Store } from '../state';
 import type { Seat } from '../torso/stool';
@@ -66,7 +66,7 @@ export class GarmentController {
   private latest: ClothShape | null = null;
   private autosave: 'release' | 'settle' | null = null;
   private requested: ClothRecord | null = null;
-  /** 穿好后要直接还原的布形是给哪套搭配（key）的。record：来自存档；没有的是本地算过的，或预先算好的默认姿势 */
+  /** 穿好后要直接还原的布形是给哪套搭配（key）的。record：来自存档；没有的是本地算过的，或预先算好的 */
   private restoring: { key: string; record?: ClothRecord; manual?: boolean } | null = null;
 
   /** 现在这套搭配在本地缓存里的键 */
@@ -75,14 +75,17 @@ export class GarmentController {
   private natural = false;
   /** 这套搭配停稳后要存进缓存。moved：换成它之后布已经动过；blown：摆好之后吹了多少帧。null：不用存 */
   private unsaved: { moved: boolean; blown: number } | null = null;
-  /** 正在查缓存。hold：等结果期间画面停住，不接着动 */
-  private recalling: { hold: boolean } | null = null;
+  /** 正在查缓存。replay：选了姿势，没算过就从头摆；hold：等结果期间画面停住，不接着动 */
+  private recalling: { replay: boolean; hold: boolean } | null = null;
 
   /** 读取存档后人台停在存下的位置，存的时候可能还没摆到位。换姿势、微调时才接着动 */
   private stopped = false;
 
-  /** figure：一开始的人台；forms：取已加载的蒙皮人台网格；onFailure：报告布料错误，成功时清除 */
-  constructor(figure: Figure, forms: (name: FormName) => SkinnedForm, canvas: HTMLCanvasElement, camera: PerspectiveCamera, private readonly store: Store<AppState>, onFailure: (failure: ClothFailure | null) => void) {
+  /**
+   * figure：一开始的人台；forms：取已加载的蒙皮人台网格；onFailure：报告布料错误，成功时清除。
+   * onRecalled：选的姿势查完缓存（见 recalls），画面开始变。cut：人台已经处在选的姿势，否则从站姿摆过去
+   */
+  constructor(figure: Figure, forms: (name: FormName) => SkinnedForm, canvas: HTMLCanvasElement, camera: PerspectiveCamera, private readonly store: Store<AppState>, onFailure: (failure: ClothFailure | null) => void, private readonly onRecalled: (cut: boolean) => void) {
     this.model = new DressedForm(figure, forms);
     this.frames = createFrames(figure);
     this.goal = createFrames(figure);
@@ -152,6 +155,11 @@ export class GarmentController {
     return this.dressing && !this.model.dressed;
   }
 
+  /** 正在换成以前算过的样子，或还在查有没有算过，画面停住 */
+  get recalls(): boolean {
+    return !!this.recalling?.hold;
+  }
+
   setMaterials(materials: GarmentMaterials): void {
     this.model.setMaterials(materials);
   }
@@ -207,7 +215,7 @@ export class GarmentController {
 
   /** 以已显示的求解帧为准，定格后不取 Worker 中还在计算的下一帧。 */
   private showStep(frame: DressedFrame | null, immediate: boolean): void {
-    if (this.recalling?.hold) return;
+    if (this.recalls) return;
     if (frame) {
       if (this.drapeMesh) {
         this.model.wear(this.drapeMesh);
@@ -265,24 +273,33 @@ export class GarmentController {
     void writeFold(this.key, { pattern, particles, pose }).catch(() => {});
   }
 
-  /** 查这套搭配以前有没有算过，有就直接换成停稳后的样子。hold：没有结果之前先不动，没算过时从头摆 */
-  private async recall(hold: boolean): Promise<void> {
+  /** 查这套搭配以前有没有算过，有就直接换成停稳后的样子。replay：选了姿势，没有结果之前先不动，没算过时从头摆 */
+  private async recall(replay: boolean): Promise<void> {
+    // 选了姿势、还没查完又调了面料：按新的面料重查，姿势照样要摆
+    replay ||= !!this.recalling?.replay;
     const { key } = this;
-    const request = this.recalling = { hold };
-    const shape = await readFold(key).catch(() => undefined);
+    const request = this.recalling = { replay, hold: replay };
+    const cached = await readFold(key).catch(() => undefined);
     if (this.recalling !== request) return;
-    if (shape && key === this.key) {
+    const restore = cached ?? (replay ? this.baked() : undefined);
+    if (restore && key === this.key) {
       request.hold = true;
-      const frame = await this.cloth.restore(shape);
+      const frame = await this.cloth.restore(restore);
       if (this.recalling !== request) return;
       this.recalling = null;
       if (frame) {
-        this.unsaved = null;
-        return this.showRestored(frame);
+        // 预先算好的，调过面料或风时会接着动，停稳后照样存
+        if (cached) this.unsaved = null;
+        this.showRestored(frame);
+        if (replay) this.onRecalled(true);
+        return;
       }
     }
     this.recalling = null;
-    if (hold) this.startOver();
+    if (!replay) return;
+    this.startOver();
+    const { worn } = this;
+    this.onRecalled(!!worn && this.store.get().garment[worn.spec.category].presetId === standingPose(worn.kind));
   }
 
   private record(): ClothRecord | null {
@@ -305,11 +322,14 @@ export class GarmentController {
       wind.speed === this.wind.speed && wind.azimuth === this.wind.azimuth;
   }
 
-  /** 正穿着的衣服摆的是它的默认姿势 */
-  private posedByDefault(): boolean {
-    const { worn } = this;
+  /** 正穿着的衣服，现在的姿势预先算好了就用它 */
+  private baked(): Restore | undefined {
+    const { worn, wind } = this;
     const s = this.store.get();
-    return !!worn && !this.pending && s.subject === worn.spec.category && s.garment[s.subject].presetId === defaultPose(worn.kind);
+    if (!worn || this.pending || s.subject !== worn.spec.category) return;
+    const { presetId } = s.garment[s.subject];
+    const preset = bakedPoses(worn.kind).find((id) => id === presetId);
+    return preset && { preset, wind };
   }
 
   private notify(status: ArchiveStatus): void {
@@ -366,10 +386,11 @@ export class GarmentController {
       this.restoring = { key, record, manual: !!manual };
       return record.shape;
     }
-    const shape = await readFold(key).catch(() => undefined);
-    if (this.worn !== outfit || (!shape && !this.posedByDefault())) return;
-    this.restoring = { key };
-    return shape ?? 'default';
+    const cached = await readFold(key).catch(() => undefined);
+    if (this.worn !== outfit) return;
+    const restore = cached ?? this.baked();
+    if (restore) this.restoring = { key };
+    return restore;
   }
 
   /** 设备丢失或手动重试时，按当前选项重新创建模拟。 */
@@ -397,7 +418,7 @@ export class GarmentController {
 
   update(dt: number): void {
     if (this.pending && (this.pending.delay -= dt) <= 0) this.dress(this.pending.outfit);
-    if (this.cloth.held || this.recalling?.hold) return;
+    if (this.cloth.held || this.recalls) return;
     if (!this.stopped) {
       if (!this.dressing) approachPose(this.led, this.current, this.target, 1 - Math.exp(-this.rate * dt));
       const support = this.fixedSeat ?? (this.goal.board ? 'board' : this.goal.stool > 0);
@@ -418,7 +439,7 @@ export class GarmentController {
   /** 蒙皮的人台跟着布料走，经常比姿势目标慢几帧，按画面上的关节跟进，忽略亚毫米的移动。 */
   get framingMoved(): boolean {
     const pose = this.model.shownPose;
-    return !!pose && pose.p.some((point, i) => point.distanceToSquared(this.framed[i]) > 0.0005 ** 2);
+    return !!pose && !this.recalls && pose.p.some((point, i) => point.distanceToSquared(this.framed[i]) > 0.0005 ** 2);
   }
 
   /** 选了预设：以前算过的直接显示。altered 为 false 是重选同一个动作，用户要的就是重新摆一遍 */

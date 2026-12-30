@@ -1,5 +1,5 @@
 import type { TorsoFrames } from '../torso/skeleton';
-import { poseArrays, type ClothFailure, type ClothShape, type DressOptions, type ClothGrab, type ClothRequest, type ClothRestart, type ClothResponse, type Restore, type DressedFrame, type DressedGarment } from './clothProtocol';
+import { poseArrays, type ClothFailure, type DressOptions, type ClothGrab, type ClothRequest, type ClothRestart, type ClothResponse, type Restore, type DressedFrame, type DressedGarment } from './clothProtocol';
 import type { FabricTuning } from './garments';
 import type { WindState } from './Wind';
 
@@ -72,12 +72,12 @@ export class ClothClient {
     this.send({ type: 'tune', id: this.id, tuning });
   }
 
-  /** 正穿着的衣服直接换成这份布形，返回还原后的样子；网格不同、不能用时为 null。期间换了衣服就不再返回 */
-  restore(shape: ClothShape): Promise<DressedFrame | null> {
+  /** 正穿着的衣服直接换成这份布形，返回还原后的样子；网格不同、没有预先算好的时为 null。期间换了衣服就不再返回 */
+  restore(restore: Restore): Promise<DressedFrame | null> {
     this.pending = null;
     return new Promise((resolve) => {
       this.restoring.push(resolve);
-      this.send({ type: 'restore', id: this.id, shape });
+      this.send({ type: 'restore', id: this.id, restore });
     });
   }
 

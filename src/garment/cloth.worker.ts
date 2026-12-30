@@ -3,13 +3,13 @@ import { Vector3 } from 'three';
 import { createFrames, type TorsoFrames } from '../torso/skeleton';
 import { INFLUENCES } from '../torso/skinning';
 import { ClothGpu, GpuOpenError } from './clothGpu';
-import { FABRIC_ID, poseArrays, readPose, type ClothFailure, type ClothRequest, type ClothResponse, type DressedFrame, type DressedGarment, type GarmentPart } from './clothProtocol';
+import { FABRIC_ID, readPose, type ClothFailure, type ClothRequest, type ClothResponse, type DressOptions, type DressedFrame, type DressedGarment, type GarmentPart, type Restore } from './clothProtocol';
 import { ClothSimulation } from './ClothSimulation';
 import type { Standing } from './ClothSolver';
 import type { Cut } from './cut';
 import { garmentSpec, remeshed, sizedGarment, tunedFabric, type GarmentSpec } from './garments';
 import { buildGarment, type GarmentMesh } from './pattern';
-import { bakedDress, defaultFrames } from './baked';
+import { bakedPose, bakedStanding } from './baked';
 
 /**
  * 布料模拟的 Worker：生成版型网格（几百毫秒）与每帧的模拟（显卡计算，前后的准备在这里）都不占主线程。
@@ -28,7 +28,7 @@ interface Pattern {
 /** 版型网格按规格缓存：换回穿过的衣服、版型不必重新生成，面料、扣子没变时也不必重新站好 */
 const patterns = new Map<GarmentSpec, Pattern>();
 const gravity = new Vector3(0, -9.8, 0);
-let simulation: { id: number; spec: GarmentSpec; cloth: ClothSimulation; restart: (seat?: TorsoFrames) => void } | null = null;
+let simulation: { id: number; options: DressOptions; spec: GarmentSpec; cloth: ClothSimulation; restart: (seat?: TorsoFrames) => void } | null = null;
 /** 第一次穿衣服时打开；设备丢失后重新打开 */
 let gpu: ClothGpu | null = null;
 
@@ -61,6 +61,13 @@ function gather(values: ArrayLike<number>, size: number, indices: Uint32Array, .
     end += tail.length;
   }
   return out;
+}
+
+/** 要还原的布形，预先算好的现去取。没有时为 undefined */
+const shapeOf = async (options: DressOptions, restore?: Restore) => restore && 'preset' in restore ? bakedPose(options, restore) : restore;
+
+async function restoreTo(cloth: ClothSimulation, shape: Awaited<ReturnType<typeof shapeOf>>): Promise<boolean> {
+  return !!shape && cloth.restore({ pattern: cloth.pattern, ...shape }, !('settled' in shape) || shape.settled);
 }
 
 /** 每片裁片各是一个线稿分区，缝线两侧编号不同，中间就有线 */
@@ -127,12 +134,12 @@ async function handle(data: ClothRequest): Promise<void> {
     const last = cached?.cut === cut ? cached : undefined;
     const key = JSON.stringify([data.tuning, data.unbuttoned]);
     // 裁片会占住线程几百毫秒，布形的文件在它之前就开始取。
-    const baking = bakedDress(data);
+    const baking = Promise.all([bakedStanding(data), shapeOf(data, data.restore)]);
     const pattern: Pattern = last ?? { cut, mesh: buildGarment(remeshed(sizedGarment(spec, pleatedLength, sleeve), detail)) };
     patterns.set(spec, pattern);
     const { mesh } = pattern;
-    const baked = await baking;
-    const worn = last?.worn?.key === key ? last.worn.standing : baked?.standing;
+    const [standing, shape] = await baking;
+    const worn = last?.worn?.key === key ? last.worn.standing : standing;
     simulation?.cloth.dispose();
     const cloth = new ClothSimulation(opened, mesh, tunedFabric(spec, data.tuning), data.unbuttoned);
     // 首批物理计算提交后，利用等 GPU 回读的时间整理只依赖版型的显示数据。
@@ -142,12 +149,9 @@ async function handle(data: ClothRequest): Promise<void> {
     ]);
     if (gpu !== opened) return;
     pattern.worn = { key, standing: cloth.standing };
-    simulation = { id: data.id, spec, cloth, restart };
+    simulation = { id: data.id, options: data, spec, cloth, restart };
     const { frame, transfer } = frameOf(cloth);
-    const shape = data.restore !== 'default' ? data.restore
-      : baked && { ...cloth.snapshot(), particles: baked.posed, pose: poseArrays(defaultFrames(data.kind, mesh.figure)) };
-    const settled = data.restore !== 'default' || baked?.settled;
-    const restored = shape && await cloth.restore(shape, settled) ? frameOf(cloth) : undefined;
+    const restored = await restoreTo(cloth, shape) ? frameOf(cloth) : undefined;
     if (restored) transfer.push(...restored.transfer);
     // 仅移交刚生成的数组。裁片和配件还会在下次穿衣时复用。
     transfer.push(garment.index.buffer, garment.uv.buffer, garment.joints.buffer, garment.weights.buffer, garment.lineIds.buffer);
@@ -155,12 +159,15 @@ async function handle(data: ClothRequest): Promise<void> {
     return;
   }
   if (data.type === 'tune') {
-    if (simulation?.id === data.id) simulation.cloth.tune(tunedFabric(simulation.spec, data.tuning));
+    if (simulation?.id !== data.id) return;
+    const { tuning } = data;
+    simulation.options = { ...simulation.options, tuning };
+    simulation.cloth.tune(tunedFabric(simulation.spec, tuning));
     return;
   }
   if (data.type === 'restore') {
-    const cloth = simulation?.id === data.id ? simulation.cloth : null;
-    const { frame, transfer } = cloth && await cloth.restore(data.shape) ? frameOf(cloth) : { frame: null, transfer: [] };
+    const worn = simulation?.id === data.id ? simulation : null;
+    const { frame, transfer } = worn && await restoreTo(worn.cloth, await shapeOf(worn.options, data.restore)) ? frameOf(worn.cloth) : { frame: null, transfer: [] };
     post({ type: 'restored', id: data.id, frame }, transfer);
     return;
   }

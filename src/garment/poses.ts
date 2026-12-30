@@ -32,6 +32,12 @@ export const standingPose = (kind: GarmentKind): PresetId => GARMENT_POSES[kind]
 const DEFAULT_POSES: Partial<Record<GarmentKind, PresetId>> = { daxiushan: 'bow' };
 export const defaultPose = (kind: GarmentKind): PresetId => DEFAULT_POSES[kind] ?? standingPose(kind);
 
+/** 跪在地上的姿势，下摆要在腿边慢慢堆好，从头摆要好几秒 */
+const KNEELING: readonly PresetId[] = ['seiza', 'seizaHands', 'wSit'];
+/** 这件衣服预先算好的姿势（baked.ts），选了直接显示 */
+export const bakedPoses = (kind: GarmentKind): readonly PresetId[] =>
+  GARMENT_POSES[kind].filter((id) => id === defaultPose(kind) || KNEELING.includes(id));
+
 /** 穿衣和重放预设的共同起点 */
 export const standingAngles = (kind: GarmentKind): TorsoAngles => torsoAnglesById(standingPose(kind));
 

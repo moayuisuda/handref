@@ -142,6 +142,8 @@ export class App {
       const figure = figureWorn(s, shownCategory(s)!);
       this.garmentController = new GarmentController(figure, (name) => this.models.form(name), this.renderer.domElement, this.rig.camera, this.store, (failure) => {
         if (failure || this.store.get().garment.failure) this.store.update((s) => (s.garment.failure = failure));
+      }, (cut) => {
+        if (this.showsGarment) this.reframeForm(cut);
       });
       this.scene.add(this.garmentController.model.root);
     }
@@ -277,14 +279,23 @@ export class App {
       const sizeChanged = next.kind !== before.kind ||
         (category === 'upper' && (s.garment.upperFigure !== prev.garment.upperFigure || s.garment.fit !== prev.garment.fit || s.garment.sleeve !== prev.garment.sleeve)) ||
         (next.kind === 'pleated' && s.garment.pleatedLength !== prev.garment.pleatedLength);
-      // 蒙皮的人台重播第一帧立即回到站立，此后镜头由画面中实际的骨架驱动，避免叠加第二段镜头动画。
-      if (poseChanged || (sizeChanged && !this.rig.manual)) this.reframe(this.rig.framing, figureWorn(s, category).mesh !== null);
+      // 正在查缓存时画面还停在原来的姿势，等查完再动镜头（见 garment），提前动的话人台切过去时会抖一下
+      if ((poseChanged && !this.garment.recalls) || (sizeChanged && !this.rig.manual)) this.reframeForm();
     }
   }
 
   private look(direction: Vector3, up: Vector3): void {
     if (this.showsGarment) this.rig.look(direction, up, this.garment.framingPoints(), this.toolbarFraction);
     else this.rig.look(direction, up, this.hands.framingRadius());
+  }
+
+  /**
+   * 人台换了姿势或大小。cut：画面直接切到位，镜头跟着一步到位。
+   * 蒙皮的人台重播第一帧立即回到站立，此后镜头由画面中实际的骨架驱动，也不叠加第二段镜头动画
+   */
+  private reframeForm(cut = false): void {
+    const s = this.store.get();
+    this.reframe(this.rig.framing, cut || figureWorn(s, shownCategory(s)!).mesh !== null);
   }
 
   /** 过渡途中再次切换时也沿用目标视角。 */

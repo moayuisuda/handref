@@ -1,4 +1,4 @@
-// 离线算出每件衣服站好、摆好默认姿势的布形（src/garment/baked/），需要 WebGPU 显卡。说明见 src/garment/baked.ts。
+// 离线算出每件衣服站好、摆好几个姿势的布形（src/garment/baked/），需要 WebGPU 显卡。说明见 src/garment/baked.ts。
 import { runnerImport } from 'vite';
 
 const { module } = await runnerImport('/bench/baked.ts');

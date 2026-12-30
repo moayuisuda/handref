@@ -91,6 +91,8 @@ export class Lighting {
   /** 每帧根据镜头与主体位置摆放光源 */
   update(camera: Camera, target: Vector3): void {
     const { azimuth, elevation } = this.state;
+    // 镜头这一帧刚动过，矩阵要到渲染时才更新。不先算好，灯光会按旧的朝向闪一帧
+    camera.updateMatrixWorld();
     camera.matrixWorld.extractBasis(this.right, this.up, this.back);
 
     const key = lightDirection(azimuth, elevation, v0);

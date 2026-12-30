@@ -44,7 +44,8 @@ const BODY_SPEED = 2;
  */
 export class ClothSimulation {
   private readonly solver: ClothSolver;
-  private readonly patternId: number;
+  /** 裁片网格的编号（patternId） */
+  readonly pattern: number;
   /** 布料碰撞用的人台形体，姿态为最近提交的一帧的姿态 */
   readonly body: BodyShape;
   /** 显示用的人台形体，姿态为衣服当前形状对应的姿态：stream 时比 body 晚一帧 */
@@ -86,7 +87,7 @@ export class ClothSimulation {
       ? new CollarFit(garment.collar, garment.standTop, garment.positions, garment.cell) : null;
     const mesh = this.collar ? this.collar.sew(garment, new BodyShape(garment.figure).setPose(pattern)) : garment;
     this.mesh = mesh;
-    this.patternId = patternId(mesh);
+    this.pattern = patternId(mesh);
     this.guards = guards(mesh, pattern, fabric.thickness, garment.positions.length);
     // 缓存的纸样始终保留全部纽扣和扣眼。每次穿衣仅选择本次解除约束的钉扣点。
     const open = new Set(mesh.fasteners.filter((_, i) => unbuttoned & (1 << i)).map((f) => f.button));
@@ -191,14 +192,14 @@ export class ClothSimulation {
         } while (this.body.travelTo(next) > BODY_REST);
       }
     }
-    // 穿衣过程不展示，中间帧只推进物理，站姿到位后再细分并更新配件。
-    this.shown.setPose(this.body.pose);
-    this.updateSurface();
-
     const stood = this.solver.standing;
     const restart = (seat?: TorsoFrames) => {
       this.solver.adopt(stood, standing.stool);
-      if (!seat) return this.resetPose(standing);
+      if (!seat) {
+        this.resetPose(standing);
+        // stream 的第一帧还没有新结果，显示的就是这份站姿。不更新会把上一个动作的衣服套在站立的人台上
+        return this.updateSurface();
+      }
       // 平移整套站姿，保留站立时的褶子，避免凳子从裙子内部穿入。
       const start = copyFrames(standing, createFrames(figure));
       const forward = standInFront(start, seat);
@@ -207,7 +208,7 @@ export class ClothSimulation {
       this.resetPose(start);
       this.solver.reset(start.stool);
     };
-    // 首次播放也清掉穿衣时产生的速度，与以后重放的起点完全一致。
+    // 穿衣过程不展示，站姿到位后才细分并更新配件。首次播放也清掉穿衣时产生的速度，与以后重放的起点完全一致。
     restart();
     return restart;
   }
@@ -256,7 +257,7 @@ export class ClothSimulation {
   }
 
   snapshot(): ClothShape {
-    return { pattern: this.patternId, particles: this.positions.slice(), pose: poseArrays(this.pose) };
+    return { pattern: this.pattern, particles: this.positions.slice(), pose: poseArrays(this.pose) };
   }
 
   /**
@@ -267,7 +268,7 @@ export class ClothSimulation {
     const { solver, mesh } = this;
     const valid = (data: Float32Array, length: number) =>
       data instanceof Float32Array && data.length === length && data.every(Number.isFinite);
-    if (pattern !== this.patternId || !valid(particles, solver.positions.length) ||
+    if (pattern !== this.pattern || !valid(particles, solver.positions.length) ||
         !valid(pose?.q, 4 * TORSO_JOINT_COUNT) || !valid(pose.p, 3 * TORSO_JOINT_COUNT) || !Number.isFinite(pose.stool)) return false;
     const frames = readPose(pose, createFrames(mesh.figure));
     this.resetPose(frames);

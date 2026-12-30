@@ -4,6 +4,7 @@ import { garmentSpec, type FabricTuning, type GarmentKind, type ShirtFit } from 
 import type { CutSheet } from './cut';
 import type { Trims } from './trims';
 import type { WindState } from './Wind';
+import type { PresetId } from '../torso/presets';
 
 /** 主线程（ClothClient）与布料模拟的 Worker（cloth.worker.ts）之间的消息 */
 
@@ -81,8 +82,14 @@ export const sameCut = (a: DressOptions, b: DressOptions): boolean =>
 export const sameDress = (a: DressOptions, b: DressOptions): boolean =>
   sameCut(a, b) && a.tuning.stiffness === b.tuning.stiffness && a.tuning.sharpness === b.tuning.sharpness;
 
-/** 穿好后直接还原的布形：存档，或本地算过的（foldCache.ts），或预先算好的默认姿势（baked.ts） */
-export type Restore = ClothShape | 'default';
+/** 预先算好的姿势（baked.ts），布形由 Worker 去取。wind：正吹着的风 */
+export interface BakedRestore {
+  preset: PresetId;
+  wind: WindState;
+}
+
+/** 直接还原的布形：存档，或本地算过的（foldCache.ts），或预先算好的 */
+export type Restore = ClothShape | BakedRestore;
 
 /** 按下时点中的显示三角形、重心坐标，以及指针从按下处移动的距离（人体空间，米）。 */
 export interface ClothGrab {
@@ -101,7 +108,7 @@ export type ClothRequest =
   /** 换这件衣服的软硬、折痕，布从现在的样子接着变 */
   | { type: 'tune'; id: number; tuning: FabricTuning }
   /** 正穿着的衣服直接换成这份布形 */
-  | { type: 'restore'; id: number; shape: ClothShape }
+  | { type: 'restore'; id: number; restore: Restore }
   /** 推进一帧：上一帧之后人台依次经过的姿态（最后一个是现在的），重置时从站立起步，或在目标姿势直接铺裙子 */
   | { type: 'step'; id: number; route: PoseArrays[]; restart: ClothRestart | null; wind: WindState; grab: ClothGrab | null; dt: number };
 
@@ -117,7 +124,7 @@ export type ClothResponse =
   | { type: 'dressed'; id: number; garment: DressedGarment; frame: DressedFrame; restored?: DressedFrame }
   /** 一帧的结果；布料静止、人台不动、没有风时没有新形状（frame 为 null） */
   | { type: 'stepped'; id: number; frame: DressedFrame | null }
-  /** 换成指定布形后的样子；网格不同、不能用时 frame 为 null */
+  /** 换成指定布形后的样子；网格不同、没有预先算好的时 frame 为 null */
   | { type: 'restored'; id: number; frame: DressedFrame | null }
   | { type: 'unavailable'; id: number; failure: ClothFailure }
   /** 显卡设备丢失（驱动重启、系统休眠），要重新穿上 */

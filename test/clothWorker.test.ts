@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ClothRequest, ClothResponse } from '../src/garment/clothProtocol';
-import { defaultTuning } from '../src/garment/garments';
+import { defaultTuning, defaultWind } from '../src/garment/garments';
+import { defaultPose } from '../src/garment/poses';
 import { CALM } from '../src/garment/Wind';
 
 afterEach(() => {
@@ -27,7 +28,7 @@ async function worker(requestAdapter?: () => Promise<unknown>) {
   await import('../src/garment/cloth.worker');
   const dress = async (id: number, kind: 'shirt' | 'pleated' | 'yukata' = 'shirt', tuning = defaultTuning(kind)) => {
     receive.mockClear();
-    scope.onmessage!({ data: { type: 'dress', id, kind, upperFigure: 'female', fit: 'regular', sleeve: 2, pleatedLength: null, tuning, unbuttoned: 0, detail: 1, restore: 'default' } });
+    scope.onmessage!({ data: { type: 'dress', id, kind, upperFigure: 'female', fit: 'regular', sleeve: 2, pleatedLength: null, tuning, unbuttoned: 0, detail: 1, restore: { preset: defaultPose(kind), wind: defaultWind(kind) } } });
     await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(1), { timeout: 30000 });
     return receive.mock.calls[0][0];
   };
@@ -113,9 +114,9 @@ it('浴衣直接用预先算好的站姿和默认姿势，调过软硬的也从�
   for (const [id, tuning] of [[1, defaultTuning('yukata')], [2, { ...defaultTuning('yukata'), stiffness: 4 }]] as const) {
     const result = await dress(id, 'yukata', tuning);
     if (result.type !== 'dressed') throw new Error(JSON.stringify(result));
-    expect(fetch).toHaveBeenCalledTimes(id);
+    expect(fetch).toHaveBeenCalledTimes(2 * id);
     const shapes = [result.frame, result.restored!].map(({ particles }) => Buffer.from(particles.buffer));
-    expect(Buffer.concat(shapes).equals(readFileSync('src/garment/baked/yukata-fine.bin'))).toBe(true);
+    for (const [i, name] of ['standing', 'standClasped'].entries()) expect(shapes[i].equals(readFileSync(`src/garment/baked/yukata-fine-${name}.bin`))).toBe(true);
   }
 });
 
@@ -143,7 +144,7 @@ it('调软硬从现在的布形接着变，不回到站姿，也不重新穿上'
   expect(change(shapes.at(-1)!)).toBeLessThan(0.1);
 });
 
-it('正穿着时直接换成另一份布形，之后静止不动；网格不同的不采用', async () => {
+it('从头摆时第一帧就是站好的衣服；直接换成另一份布形，之后静止不动；网格不同的不采用', async () => {
   const { instance } = await import('./webgpu');
   serveFiles();
   const dress = await worker(() => instance.requestAdapter());
@@ -153,11 +154,13 @@ it('正穿着时直接换成另一份布形，之后静止不动；网格不同�
   const shape = { pattern, particles, pose };
   dress.receive.mockClear();
   dress.send({ type: 'step', id: 1, route: [pose], restart: 'standing', wind: CALM, grab: null, dt: 1 / 60 });
-  dress.send({ type: 'restore', id: 1, shape: { ...shape, pattern: pattern + 1 } });
-  dress.send({ type: 'restore', id: 1, shape });
+  dress.send({ type: 'restore', id: 1, restore: { ...shape, pattern: pattern + 1 } });
+  dress.send({ type: 'restore', id: 1, restore: shape });
   dress.send({ type: 'step', id: 1, route: [pose], restart: null, wind: CALM, grab: null, dt: 1 / 60 });
   await vi.waitFor(() => expect(dress.receive).toHaveBeenCalledTimes(4), { timeout: 30000 });
-  const [, refused, restored, next] = dress.receive.mock.calls.map(([message]) => message);
+  const [stood, refused, restored, next] = dress.receive.mock.calls.map(([message]) => message);
+  // 不能是上一个动作的衣服套在站立的人台上
+  expect(stood).toMatchObject({ type: 'stepped', frame: { positions: dressed.frame.positions, pose: dressed.frame.pose } });
   expect(refused).toEqual({ type: 'restored', id: 1, frame: null });
   expect(restored).toMatchObject({ type: 'restored', frame: { particles } });
   expect(next).toEqual({ type: 'stepped', id: 1, frame: null });
