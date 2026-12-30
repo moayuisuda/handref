@@ -3,16 +3,16 @@ import { Vector3 } from 'three';
 import { createFrames, type TorsoFrames } from '../torso/skeleton';
 import { INFLUENCES } from '../torso/skinning';
 import { ClothGpu, GpuOpenError } from './clothGpu';
-import { FABRIC_ID, readPose, type ClothFailure, type ClothRequest, type ClothResponse, type DressedFrame, type DressedGarment, type GarmentPart } from './clothProtocol';
+import { FABRIC_ID, poseArrays, readPose, type GpuProblem, type ClothRequest, type ClothResponse, type DressedFrame, type DressedGarment, type GarmentPart } from './clothProtocol';
 import { ClothSimulation } from './ClothSimulation';
 import type { Standing } from './ClothSolver';
 import type { Cut } from './cut';
 import { garmentSpec, remeshed, sizedGarment, tunedFabric, type GarmentSpec } from './garments';
 import { buildGarment, type GarmentMesh } from './pattern';
-import { bakedStanding } from './standing';
+import { bakedDress, defaultFrames } from './baked';
 
 /**
- * 布料模拟的 Worker：生成版型网格（几百毫秒）与每帧的模拟（显卡计算，前后的准备在这里）都不占主线程。
+ * 布料模拟的 Worker：生成版型网格（几百毫秒）与每帧的模拟（显卡计算，前后的准备在这里；没有 WebGPU 时也在这里计算）都不占主线程。
  * 主线程（ClothClient）发来穿哪件衣服、每帧人台的姿态，这里回传衣服的形状连同它对应的姿态：
  * 结果比画面晚几帧、动作快时还会落后更多，主线程按两个姿态之差把衣服带到当前的姿态（DressedForm）。
  */
@@ -28,7 +28,7 @@ interface Pattern {
 /** 版型网格按规格缓存：换回穿过的衣服、版型不必重新生成，面料、扣子没变时也不必重新站好 */
 const patterns = new Map<GarmentSpec, Pattern>();
 const gravity = new Vector3(0, -9.8, 0);
-let simulation: { id: number; cloth: ClothSimulation; restart: (seat?: TorsoFrames) => void } | null = null;
+let simulation: { id: number; spec: GarmentSpec; cloth: ClothSimulation; restart: (seat?: TorsoFrames) => void } | null = null;
 /** 第一次穿衣服时打开；设备丢失后重新打开 */
 let gpu: ClothGpu | null = null;
 
@@ -97,27 +97,43 @@ function garmentOf({ sheet, collar, buttons, fasteners, belt, panel, sash, seamL
   };
 }
 
-/** 打开显卡设备。驱动重启、系统休眠时设备会丢失，显存里的衣服也没了：通知主线程重新穿上 */
-async function openGpu(): Promise<ClothGpu> {
-  const opened = await ClothGpu.open(navigator.gpu);
+/** 打开计算设备。不用 WebGPU 时换成 CPU，并给出原因 */
+async function openDevice(): Promise<{ opened: ClothGpu; problem?: GpuProblem }> {
+  try {
+    if (self.name === 'cpu') throw new GpuOpenError({ reason: 'disabled', detail: '?cpu' });
+    return { opened: await ClothGpu.open(navigator.gpu) };
+  } catch (error) {
+    if (!(error instanceof GpuOpenError)) throw error;
+    const { problem } = error;
+    const opened = await ClothGpu.openCpu().catch((cause: unknown) => {
+      throw new Error(`${problem.reason}: ${problem.detail} / cpu: ${String(cause)}`);
+    });
+    return { opened, problem };
+  }
+}
+
+/**
+ * 打开计算设备供之后的衣服共用。换成 CPU 时返回 null：默认精度变了，通知主线程重新发来，不按旧的精度白做一件。
+ * 驱动重启、系统休眠时设备会丢失，显存里的衣服也没了，同样通知主线程重新穿上
+ */
+async function openGpu(): Promise<ClothGpu | null> {
+  const { opened, problem } = await openDevice();
   gpu = opened;
   void opened.device.lost.then(() => {
     if (gpu !== opened) return;
     gpu = simulation = null;
     post({ type: 'lost' });
   });
-  return opened;
+  if (!problem) return opened;
+  post({ type: 'software', problem });
+  return null;
 }
 
 async function handle(data: ClothRequest): Promise<void> {
   if (data.type === 'dress') {
-    if (!navigator.gpu) {
-      const reason = self.isSecureContext ? 'unsupported' : 'insecure';
-      post({ type: 'unavailable', id: data.id, failure: { reason, detail: 'WorkerNavigator.gpu missing' } });
-      return;
-    }
     // 消息串行处理，只缓存已成功打开的设备，失败后下一次穿衣重新申请。
     const opened = gpu ?? await openGpu();
+    if (!opened) return;
     const spec = garmentSpec(data.kind, data.fit, data.upperFigure);
     // 只保留最近一次裁好的裙长、袖长、精度，拖动滑杆不会积累几十份网格。
     const { pleatedLength, sleeve, detail } = data;
@@ -126,11 +142,12 @@ async function handle(data: ClothRequest): Promise<void> {
     const last = cached?.cut === cut ? cached : undefined;
     const key = JSON.stringify([data.tuning, data.unbuttoned]);
     // 裁片会占住线程几百毫秒，布形的文件在它之前就开始取。
-    const standing = last?.worn?.key === key ? last.worn.standing : bakedStanding(data);
+    const baking = bakedDress(data);
     const pattern: Pattern = last ?? { cut, mesh: buildGarment(remeshed(sizedGarment(spec, pleatedLength, sleeve), detail)) };
     patterns.set(spec, pattern);
     const { mesh } = pattern;
-    const worn = await standing;
+    const baked = await baking;
+    const worn = last?.worn?.key === key ? last.worn.standing : baked?.standing;
     simulation?.cloth.dispose();
     const cloth = new ClothSimulation(opened, mesh, tunedFabric(spec, data.tuning), data.unbuttoned);
     // 首批物理计算提交后，利用等 GPU 回读的时间整理只依赖版型的显示数据。
@@ -140,13 +157,26 @@ async function handle(data: ClothRequest): Promise<void> {
     ]);
     if (gpu !== opened) return;
     pattern.worn = { key, standing: cloth.standing };
-    simulation = { id: data.id, cloth, restart };
+    simulation = { id: data.id, spec, cloth, restart };
     const { frame, transfer } = frameOf(cloth);
-    const restored = data.restore && await cloth.restore(data.restore) ? frameOf(cloth) : undefined;
+    const shape = data.restore !== 'default' ? data.restore
+      : baked && { ...cloth.snapshot(), particles: baked.posed, pose: poseArrays(defaultFrames(data.kind, mesh.figure)) };
+    const settled = data.restore !== 'default' || baked?.settled;
+    const restored = shape && await cloth.restore(shape, settled) ? frameOf(cloth) : undefined;
     if (restored) transfer.push(...restored.transfer);
     // 仅移交刚生成的数组。裁片和配件还会在下次穿衣时复用。
     transfer.push(garment.index.buffer, garment.uv.buffer, garment.joints.buffer, garment.weights.buffer, garment.lineIds.buffer);
     post({ type: 'dressed', id: data.id, garment, frame, restored: restored?.frame }, transfer);
+    return;
+  }
+  if (data.type === 'tune') {
+    if (simulation?.id === data.id) simulation.cloth.tune(tunedFabric(simulation.spec, data.tuning));
+    return;
+  }
+  if (data.type === 'restore') {
+    const cloth = simulation?.id === data.id ? simulation.cloth : null;
+    const { frame, transfer } = cloth && await cloth.restore(data.shape) ? frameOf(cloth) : { frame: null, transfer: [] };
+    post({ type: 'restored', id: data.id, frame }, transfer);
     return;
   }
   // 换了衣服之后才到的上一件的帧：不模拟，只回应，主线程据此继续发下一帧
@@ -161,8 +191,8 @@ async function handle(data: ClothRequest): Promise<void> {
   if (data.restart === 'lift') await cloth.redrape(gravity);
   if (data.restart === 'drape') await cloth.drape(readPose(data.route[0], frames));
   for (const pose of data.route) cloth.head(readPose(pose, frames));
-  // 拖动和重铺的结果立即显示，其余的连续提交，显示晚一帧
-  const immediate = data.grab || (data.restart && data.restart !== 'standing');
+  // 拖动和重铺的结果立即显示，其余的连续提交，显示晚一帧。CPU 上提交就是算完，不必晚
+  const immediate = gpu?.runsOn === 'cpu' || data.grab || (data.restart && data.restart !== 'standing');
   const changed = immediate ? await cloth.step(gravity, data.dt, data.wind, data.grab) : await cloth.stream(gravity, data.dt, data.wind);
   if (!changed) {
     post({ type: 'stepped', id: data.id, frame: null });
@@ -184,9 +214,6 @@ self.onmessage = ({ data }: MessageEvent<ClothRequest>) => {
       gpu = simulation = null;
       device.destroy();
     }
-    const failure: ClothFailure = error instanceof GpuOpenError
-      ? { reason: error.reason, detail: error.message }
-      : { reason: 'simulation', detail: String(error) };
-    post({ type: 'unavailable', id: data.id, failure });
+    post({ type: 'unavailable', id: data.id, failure: { reason: 'simulation', detail: String(error) } });
   });
 };

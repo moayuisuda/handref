@@ -46,7 +46,7 @@ The full-body mannequin worn by the daxiushan uses the same mesh and rig, cut at
 
 Run `npm run fit-forms` at the repository root. It overwrites [legs.glb](../public/models/legs.glb), [legs.json](../src/torso/legs.json), [body.glb](../public/models/body.glb), and [body.json](../src/torso/body.json). Review the outputs together and run `npm run test:cloth`.
 
-The [standing shapes](../src/garment/standing/) of the yukata and daxiushan come from the app's own simulation, so opening the app does not repeat it. After changing their patterns, fabrics, mannequin, or the cloth solver, run `npm run bake-standing` on a WebGPU machine. `npm run test:cloth` fails when the files are out of date.
+The [precomputed shapes](../src/garment/baked/) come from the app's own simulation: each garment standing and in its default pose, at both detail settings, so opening it does not repeat the work. After changing patterns, fabrics, poses, mannequins, or the cloth solver, run `npm run bake-garments` on a WebGPU machine. Add a name such as `-- yukata` to redo only that garment. `npm run test:cloth` fails when the files are out of date.
 
 The male and female upper bodies in [figures.ts](../src/torso/figures.ts) remain hand-written ellipsoids and cones. Their sizes and positions were fitted to MakeHuman's young adult meshes. The female uses the same mix as the lower body, scaled to the same hip height. The male averages the three `*-male-young.target` files at 1.75 m.
 

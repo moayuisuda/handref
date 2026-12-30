@@ -1,10 +1,17 @@
-import { MESSAGES, tr } from '../i18n';
+import { MESSAGES, tr, type Messages } from '../i18n';
 import { shownCategory, type AppState, type Store } from '../state';
 import { button, h, showWhen, text } from './controls';
+import { showMessage } from './message';
 
 /** 微软的手机版 Edge 下载页，按浏览器的语言自动跳转 */
 const EDGE_DOWNLOAD = 'https://www.microsoft.com/edge/mobile';
-const ANDROID = /Android/i.test(navigator.userAgent);
+// 安卓应用用的是系统 WebView，换浏览器没有用
+const EDGE_HELPS = /Android/i.test(navigator.userAgent) && !window.handrefFiles;
+
+/** 用不了 WebGPU、衣服改由 CPU 计算时告诉用户为什么慢 */
+export function showSoftwareNotice({ software, downloadEdge }: Messages['garment']): void {
+  showMessage(software, ...(EDGE_HELPS ? [h('a', { href: EDGE_DOWNLOAD, target: '_blank', rel: 'noopener' }, downloadEdge)] : []));
+}
 
 /** 用户可以复制诊断信息发给作者，不包含页面地址和姿势数据。错误另由 core/errorReport.ts 自动上报。 */
 export function clothNotice(store: Store<AppState>, retry: () => void): HTMLElement {
@@ -18,7 +25,7 @@ export function clothNotice(store: Store<AppState>, retry: () => void): HTMLElem
     if (!failure) return;
     copied.hidden = manual.hidden = true;
     const diagnostics = [
-      failure.reason === 'worker' ? 'HandRef · Worker' : 'HandRef · WebGPU',
+      'HandRef',
       `${failure.reason}: ${failure.detail}`,
       `Secure context: ${window.isSecureContext}, Navigator.gpu: ${!!navigator.gpu}`,
       navigator.userAgent,
@@ -40,13 +47,7 @@ export function clothNotice(store: Store<AppState>, retry: () => void): HTMLElem
     }
   });
   const reason = text(store, ({ garment, locale }) => garment.failure ? MESSAGES[locale].garment.unavailable[garment.failure.reason] : '');
-  // 安卓应用用的是系统 WebView，换浏览器没有用
-  const browser = window.handrefFiles ? [text(store, tr((m) => m.garment.webviewAdvice))] : ANDROID
-    ? [text(store, tr((m) => m.garment.androidAdvice)), ' ', h('a', { href: EDGE_DOWNLOAD, target: '_blank', rel: 'noopener' }, text(store, tr((m) => m.garment.downloadEdge)))]
-    : [text(store, tr((m) => m.garment.browserAdvice))];
-  const advice = showWhen(store, h('p', {}, ...browser),
-    (s) => s.garment.failure?.reason !== 'worker');
   const actions = h('div', { class: 'notice-actions' }, button(store, tr((m) => m.garment.retry), retry, 'primary'), copy);
-  const notice = h('div', { class: 'viewport-notice' }, h('div', { role: 'alert' }, reason, advice), actions, copied, manual);
+  const notice = h('div', { class: 'viewport-notice' }, h('div', { role: 'alert' }, reason), actions, copied, manual);
   return showWhen(store, notice, (s) => shownCategory(s) !== null && !!s.garment.failure);
 }

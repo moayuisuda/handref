@@ -1,5 +1,6 @@
 import type { Messages } from '../src/i18n';
 import { h } from '../src/ui/controls';
+import { showMessage } from '../src/ui/message';
 import { apk, releases, repository } from './version';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -51,16 +52,13 @@ export function createUpdateCheck(current: string, notify: (latest: string) => v
   };
 }
 
-// A short message instead of a dialog, so it never interrupts drawing.
 function showUpdate(latest: string, labels: Messages['update']) {
   // The native navigation handler opens external HTTPS links in the browser. Android has one package, so its
   // link downloads the update. The desktop has several, so its link opens the release to choose from.
   const view = window.handrefFiles
     ? h('a', { href: apk(latest) }, labels.download)
     : h('a', { href: releases + '/tag/v' + latest }, labels.view);
-  const message = h('div', { class: 'update-message', role: 'status' }, labels.available + ' v' + latest, view);
-  document.querySelector('#viewport')!.append(message);
-  setTimeout(() => message.remove(), 6000);
+  showMessage(labels.available + ' v' + latest, view);
 }
 
 export function watchForUpdates(current: string, labels: () => Messages['update']): void {

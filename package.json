@@ -13,14 +13,14 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:tracking": "vitest run test/HandFitter.test.ts test/HandsController.test.ts test/landmarks.test.ts",
-    "test:cloth": "vitest run test/garment/ test/clothWorker.test.ts test/standing.test.ts",
+    "test:cloth": "vitest run test/garment/ test/clothWorker.test.ts test/baked.test.ts",
     "test:site": "vitest run test/site.test.mjs",
     "bench-freihand": "node scripts/bench-freihand.mjs",
     "bench-occlusion": "node scripts/bench-occlusion.mjs photos",
     "bench-recording": "node scripts/bench-occlusion.mjs recording",
     "learn-pose-prior": "node scripts/learn-pose-prior.mjs",
     "fit-forms": "node scripts/fit-forms.mjs",
-    "bake-standing": "node scripts/bake-standing.mjs"
+    "bake-garments": "node scripts/bake-garments.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

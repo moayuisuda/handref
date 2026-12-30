@@ -1,5 +1,6 @@
 import type { TorsoFrames } from '../torso/skeleton';
-import { poseArrays, type ClothFailure, type ClothShape, type DressOptions, type ClothGrab, type ClothRequest, type ClothRestart, type ClothResponse, type DressedFrame, type DressedGarment } from './clothProtocol';
+import { poseArrays, type ClothFailure, type ClothShape, type GpuProblem, type DressOptions, type ClothGrab, type ClothRequest, type ClothRestart, type ClothResponse, type Restore, type DressedFrame, type DressedGarment } from './clothProtocol';
+import type { FabricTuning } from './garments';
 import type { WindState } from './Wind';
 
 /** Worker 的结果：衣服穿好后的站姿网格，之后每帧的形状 */
@@ -8,6 +9,8 @@ export interface ClothListener {
   dressed(garment: DressedGarment, frame: DressedFrame, restored?: DressedFrame): void;
   stepped(frame: DressedFrame | null, immediate: boolean): void;
   unavailable(failure: ClothFailure): void;
+  /** 改由 CPU 计算，默认精度随之改变，衣服要重新穿上 */
+  software(problem: GpuProblem): void;
   /** 显卡设备丢失，衣服要重新穿上 */
   lost(): void;
 }
@@ -22,6 +25,8 @@ export class ClothClient {
   /** 当前这件衣服的编号：每次 dress 加一，丢弃之前那件的结果 */
   private id = 0;
   private standing: DressedFrame | null = null;
+  /** 等着还原结果的，按发送的先后 */
+  private restoring: ((frame: DressedFrame | null) => void)[] = [];
   private restarting: ClothRestart | null = null;
   /** 以发送时的抓取和重置状态决定回帧是否立即显示。收到结果时，手可能已经松开。 */
   private inFlight: 'immediate' | 'step' | null = null;
@@ -32,7 +37,9 @@ export class ClothClient {
   constructor(private readonly listener: ClothListener) {}
 
   private open(): Worker {
-    const worker = new Worker(new URL('./cloth.worker.ts', import.meta.url), { type: 'module' });
+    // 网址带 ?cpu 时不用显卡，在有 WebGPU 的设备上也能查看由 CPU 计算的效果。用线程的名字告诉 cloth.worker.ts
+    const name = new URLSearchParams(location.search).has('cpu') ? 'cpu' : 'gpu';
+    const worker = new Worker(new URL('./cloth.worker.ts', import.meta.url), { type: 'module', name });
     worker.onmessage = ({ data }: MessageEvent<ClothResponse>) => {
       if (this.worker === worker) this.receive(data);
     };
@@ -53,14 +60,29 @@ export class ClothClient {
   }
 
   /** 穿上一件衣服：网格生成好之前（dressed 回调之前）step 不发送 */
-  async dress(options: DressOptions, saved: Promise<ClothShape | undefined>): Promise<void> {
+  async dress(options: DressOptions, saved: Promise<Restore | undefined>): Promise<void> {
     const id = ++this.id;
     this.standing = null;
     this.restarting = null;
     this.inFlight = null;
     this.pending = null;
+    this.restoring = [];
     const restore = await saved;
     if (id === this.id) this.send({ type: 'dress', id, ...options, restore });
+  }
+
+  /** 换已穿好的衣服的软硬、折痕 */
+  tune(tuning: FabricTuning): void {
+    this.send({ type: 'tune', id: this.id, tuning });
+  }
+
+  /** 正穿着的衣服直接换成这份布形，返回还原后的样子；网格不同、不能用时为 null。期间换了衣服就不再返回 */
+  restore(shape: ClothShape): Promise<DressedFrame | null> {
+    this.pending = null;
+    return new Promise((resolve) => {
+      this.restoring.push(resolve);
+      this.send({ type: 'restore', id: this.id, shape });
+    });
   }
 
   /** 新网格就绪前收到的重铺请求，留给第一步执行。 */
@@ -101,6 +123,10 @@ export class ClothClient {
       this.listener.lost();
       return;
     }
+    if (data.type === 'software') {
+      this.listener.software(data.problem);
+      return;
+    }
     if (data.id !== this.id) return;
     if (data.type === 'unavailable') {
       this.standing = null;
@@ -109,6 +135,8 @@ export class ClothClient {
     } else if (data.type === 'dressed') {
       this.standing = data.frame;
       this.listener.dressed(data.garment, data.frame, data.restored);
+    } else if (data.type === 'restored') {
+      this.restoring.shift()?.(data.frame);
     } else {
       const immediate = this.inFlight === 'immediate';
       this.inFlight = null;

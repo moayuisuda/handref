@@ -1,5 +1,5 @@
 import { CATEGORIES, UPPER_FIGURES, type Category } from './torso/figures';
-import { DETAIL_RANGE, GARMENT_KINDS, KINDS, PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_BUTTONS, SHIRT_FITS, SLEEVE_LENGTH, STIFFNESS_RANGE, type FabricTuning } from './garment/garments';
+import { DETAIL, GARMENT_KINDS, KINDS, PLEATED_LENGTH, SHARPNESS_RANGE, SHIRT_BUTTONS, SHIRT_FITS, SLEEVE_LENGTH, STIFFNESS_RANGE, type FabricTuning } from './garment/garments';
 import { WIND_FROM, WIND_SPEED, type WindState } from './garment/Wind';
 import { HAND_STYLES } from './hand/body';
 import { ANGLE_LOWER, ANGLE_UPPER, type JointAngles } from './hand/joints';
@@ -25,7 +25,7 @@ type Pose = Pick<AppState, 'subject' | 'handsMode' | 'singleSide' | 'editSide'> 
 
 export interface Settings extends Pick<AppState, 'style' | 'boniness' | 'shading' | 'light' | 'view'> {
   pose: Pose;
-  garment: Pick<AppState['garment'], 'upperFigure' | 'fit' | 'sleeve' | 'pleatedLength' | 'tuning' | 'wind' | 'unbuttoned' | 'detail'> & { [H in Category]: { kind: AppState['garment'][H]['kind']; pose: string | TorsoAngles; seat?: string } };
+  garment: Pick<AppState['garment'], 'upperFigure' | 'fit' | 'sleeve' | 'pleatedLength' | 'tuning' | 'wind' | 'unbuttoned' | 'chosenDetail'> & { [H in Category]: { kind: AppState['garment'][H]['kind']; pose: string | TorsoAngles; seat?: string } };
   timerSeconds: number;
   framing: Framing;
 }
@@ -39,9 +39,9 @@ function capturePose(s: Readonly<AppState>): Pose {
 }
 
 function captureGarment({ garment }: Readonly<AppState>): Settings['garment'] {
-  const { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, detail, upper, lower, full } = garment;
+  const { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, chosenDetail, upper, lower, full } = garment;
   const worn = ({ kind, presetId, angles, seat }: AppState['garment'][Category]) => ({ kind, pose: presetId ?? angles.slice(), seat: presetId ? undefined : seat?.id });
-  return { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, detail, upper: worn(upper), lower: worn(lower), full: worn(full) } as Settings['garment'];
+  return { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, chosenDetail, upper: worn(upper), lower: worn(lower), full: worn(full) } as Settings['garment'];
 }
 
 const live = (s: Readonly<AppState>) => s.source === 'camera' && !s.tracking.frozen;
@@ -90,7 +90,7 @@ function validGarment(g: Settings['garment']): boolean {
   if (CATEGORIES.some((category) => g[category].seat !== undefined && (typeof g[category].pose === 'string' || !presetSeat(g[category].seat!)))) return false;
   return (g.pleatedLength === null || (Number.isInteger(g.pleatedLength) && inRange(g.pleatedLength, PLEATED_LENGTH))) &&
     Number.isInteger(g.unbuttoned) && g.unbuttoned >= 0 && g.unbuttoned < 2 ** SHIRT_BUTTONS &&
-    UPPER_FIGURES.includes(g.upperFigure) && SHIRT_FITS.includes(g.fit) && inRange(g.sleeve, SLEEVE_LENGTH) && inRange(g.detail, DETAIL_RANGE) && GARMENT_KINDS.every((kind) => validTuning(g.tuning?.[kind]) && validWind(g.wind?.[kind])) &&
+    UPPER_FIGURES.includes(g.upperFigure) && SHIRT_FITS.includes(g.fit) && inRange(g.sleeve, SLEEVE_LENGTH) && (g.chosenDetail === null || inRange(g.chosenDetail, { min: DETAIL.fast, max: DETAIL.fine })) && GARMENT_KINDS.every((kind) => validTuning(g.tuning?.[kind]) && validWind(g.wind?.[kind])) &&
     CATEGORIES.every((category) => (KINDS[category] as readonly string[]).includes(g[category].kind) && validPose(g[category].pose, GARMENT_POSES[g[category].kind], TORSO_LOWER, TORSO_UPPER));
 }
 
@@ -129,8 +129,8 @@ export function loadSettings(locale: Locale, read = () => localStorage.getItem(S
     const { subject, handsMode, singleSide, editSide } = pose;
     Object.assign(state, { style, boniness, shading, light, view, subject, handsMode, singleSide, editSide });
     state.tracking.timerSeconds = timerSeconds;
-    const { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, detail } = settings.garment;
-    Object.assign(state.garment, { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, detail });
+    const { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, chosenDetail } = settings.garment;
+    Object.assign(state.garment, { upperFigure, fit, sleeve, pleatedLength, tuning, wind, unbuttoned, chosenDetail });
     for (const category of CATEGORIES) {
       const { kind, pose: worn, seat } = settings.garment[category];
       Object.assign(state.garment[category], { kind });

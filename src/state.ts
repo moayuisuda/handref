@@ -1,6 +1,6 @@
 import type { ArchiveStatus } from './garment/clothArchive';
-import type { ClothFailure } from './garment/clothProtocol';
-import { GARMENT_KINDS, SLEEVE_LENGTH, defaultTuning, defaultWind, type FabricTuning, type GarmentKind, type KindOf, type ShirtFit } from './garment/garments';
+import type { ClothFailure, GpuProblem } from './garment/clothProtocol';
+import { DEFAULT_CUT, DETAIL, GARMENT_KINDS, defaultTuning, defaultWind, type FabricTuning, type GarmentKind, type KindOf, type ShirtFit } from './garment/garments';
 import type { WindState } from './garment/Wind';
 import type { HandStyle } from './hand/body';
 import type { JointAngles } from './hand/joints';
@@ -82,6 +82,7 @@ export interface AppState {
    * 褶皱：上装人台、衬衫的版型，每件衣服各自调过的面料参数，
    * 与各自穿哪件、什么姿势（Dressed）。
    * failure：本次布料计算的错误，仅用于提示和诊断，不保存到配置；
+   * gpuProblem：用不了 WebGPU 的原因，这时衣服由 CPU 计算，同样不保存；
    * fineTuning：开启了关节微调，画面上显示可拖动的关节点；
    * held：风中定格，布停在这一刻
    */
@@ -94,12 +95,13 @@ export interface AppState {
     pleatedLength: number | null;
     /** 从领口往下，位 i 为 1 表示第 i + 1 颗纽扣解开。 */
     unbuttoned: number;
-    /** 模型精度：所有衣服的网格点数是原来的几倍（DETAIL_RANGE） */
-    detail: number;
+    /** 用户选定的模型精度（DETAIL），没选过为 null；读取旧存档时为存档的精度。实际用的精度见 clothDetail */
+    chosenDetail: number | null;
     tuning: Record<GarmentKind, FabricTuning>;
     /** 吹着每件衣服的风 */
     wind: Record<GarmentKind, WindState>;
     failure: ClothFailure | null;
+    gpuProblem: GpuProblem | null;
     archive: ArchiveStatus | null;
     fineTuning: boolean;
     /** 允许直接拖拽布面，和关节微调互斥。 */
@@ -166,15 +168,12 @@ export function createInitialState(locale: Locale): AppState {
     angles: { right: anglesById('relaxed'), left: anglesById('relaxed') },
     presetId: { right: 'relaxed', left: 'relaxed' },
     garment: {
-      upperFigure: 'male',
-      fit: 'regular',
-      sleeve: SLEEVE_LENGTH.max,
-      pleatedLength: null,
-      unbuttoned: 0,
-      detail: 1,
+      ...DEFAULT_CUT,
+      chosenDetail: null,
       tuning: Object.fromEntries(GARMENT_KINDS.map((kind) => [kind, defaultTuning(kind)])) as Record<GarmentKind, FabricTuning>,
       wind: Object.fromEntries(GARMENT_KINDS.map((kind) => [kind, defaultWind(kind)])) as Record<GarmentKind, WindState>,
       failure: null,
+      gpuProblem: null,
       archive: null,
       fineTuning: false,
       pulling: false,
@@ -269,6 +268,11 @@ export const sceneFigure = (s: Readonly<AppState>, { subject }: Scene): Figure |
 export function setScene(s: AppState, { subject, kind }: Scene): void {
   if (s.subject !== subject) setSubject(s, subject);
   if (subject !== 'hands' && kind) alterGarment(s, (garment) => changeKind(garment[subject], kind));
+}
+
+/** 模型精度：所有衣服的网格点数是原来的几倍。用户没选过时，显卡用精细，CPU 慢得多，用性能 */
+export function clothDetail({ chosenDetail, gpuProblem }: Readonly<AppState['garment']>): number {
+  return chosenDetail ?? (gpuProblem ? DETAIL.fast : DETAIL.fine);
 }
 
 /** 换衣服：特意选过、新衣服也能摆的姿势留着，否则用它的默认姿势。微调过的角度只在能摆的姿势相同的衣服之间保留 */

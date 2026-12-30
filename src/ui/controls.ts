@@ -67,8 +67,11 @@ function rowLabel<T extends object>(store: Store<T>, label: Text<T>): HTMLSpanEl
   return h('span', { class: 'row-label' }, text(store, label));
 }
 
-export function row<T extends object>(store: Store<T>, label: Text<T>, control: Node): HTMLElement {
-  return h('div', { class: 'row' }, rowLabel(store, label), control);
+/** help：标题旁加一个小问号，点开后在控件下面显示这段说明 */
+export function row<T extends object>(store: Store<T>, label: Text<T>, control: Node, help?: Text<T>): HTMLElement {
+  const row = h('div', { class: 'row' }, rowLabel(store, label), control);
+  if (help) row.firstElementChild!.append(helpButton(store, label, row, help));
+  return row;
 }
 
 export interface Option<T, V> {
@@ -159,8 +162,6 @@ export interface SliderSpec<T> {
   format?: (v: number) => string;
   /** 滑杆左右两侧的说明（如「长焦」「广角」） */
   ends?: [Text<T>, Text<T>];
-  /** 标题旁加一个小问号，点开后在滑杆下面显示这段说明 */
-  help?: Text<T>;
 }
 
 export function slider<T extends object>(store: Store<T>, label: Text<T>, spec: SliderSpec<T>, bind: Binding<T, number>): HTMLElement {
@@ -188,11 +189,6 @@ export function slider<T extends object>(store: Store<T>, label: Text<T>, spec: 
   const end = (t: Text<T>) => h('span', { class: 'slider-end' }, text(store, t));
   if (spec.ends) row.append(end(spec.ends[0]), track, end(spec.ends[1]));
   else row.append(track);
-  if (spec.help) {
-    // 说明也在 label 里，读屏只念标题
-    attr(store, input, 'aria-label', label);
-    row.firstElementChild!.append(helpButton(store, label, row, spec.help));
-  }
   return row;
 }
 

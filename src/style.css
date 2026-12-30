@@ -171,26 +171,28 @@ body {
   -webkit-touch-callout: default;
 }
 
-/* 顶栏下方的新版本提示，几秒后消失，只在桌面和安卓应用里出现 */
-.update-message {
+/* 顶栏下方的短消息（ui/message.ts），几秒后消失 */
+.message {
   position: absolute;
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   gap: 12px;
+  width: max-content;
+  max-width: calc(100% - 32px);
   padding: 9px 16px;
-  white-space: nowrap;
 }
 
-.update-message a {
+.message a {
+  flex: none;
   color: var(--focus);
   text-decoration: none;
 }
 
 .toolbar,
 .viewport-notice,
-.update-message,
+.message,
 .cloth-status,
 .cloth-tools {
   background: var(--panel);
@@ -713,17 +715,13 @@ button {
   width: min(320px, calc(100vw - 2 * var(--gutter)));
   max-height: calc(100dvh - var(--top-bar) - 20px);
   margin: 0;
-  padding: 16px;
+  /* 其余三边由 section-body 留白 */
+  padding: 20px 0 0;
   border: 0;
   border-radius: var(--radius-lg);
   background: var(--panel);
   color: var(--text);
   box-shadow: var(--shadow-float);
-}
-
-/* 收起时交还给浏览器隐藏，section-body 的排版只在打开后生效 */
-.settings:not(:popover-open) {
-  display: none;
 }
 
 .select {
@@ -990,10 +988,7 @@ button {
 }
 
 .help-note {
-  grid-column: 1 / -1;
-  padding-top: 6px;
   line-height: 1.6;
-  white-space: normal;
 }
 
 .slider-end {

@@ -10,7 +10,7 @@ import { migrateStoredData } from './migrate';
 import { loadSettings, persistSettings } from './settings';
 import { Store, SUBJECTS, sceneFigure, setScene, setSubject, shownCategory, type AppState, type Scene } from './state';
 import { button, h, watch } from './ui/controls';
-import { clothNotice } from './ui/ClothNotice';
+import { clothNotice, showSoftwareNotice } from './ui/ClothNotice';
 import { createCountdown } from './ui/Countdown';
 import { clothTools, mountTopBar } from './ui/TopBar';
 import { createPanel } from './ui/Panel';
@@ -44,8 +44,12 @@ const report = createErrorReport(() => {
   return category ? `${category}/${s.garment[category].kind}` : s.subject;
 });
 watchUncaughtErrors(report);
-store.subscribe(({ garment: { failure } }) => {
+store.subscribe(({ garment: { failure, gpuProblem }, locale }, prev) => {
   if (failure) report('garment ' + failure.reason, failure.detail);
+  if (gpuProblem && !prev.garment.gpuProblem && gpuProblem.reason !== 'disabled') {
+    report('garment ' + gpuProblem.reason, gpuProblem.detail);
+    showSoftwareNotice(MESSAGES[locale].garment);
+  }
 });
 
 const viewport = document.querySelector<HTMLElement>('#viewport')!;

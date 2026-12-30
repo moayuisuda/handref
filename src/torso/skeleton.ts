@@ -172,6 +172,12 @@ export function interpolateFrames(from: TorsoFrames, to: TorsoFrames, share: num
   return out;
 }
 
+/** 位姿 → 各关节局部旋转，与 articulate 相反 */
+export function localPose(frames: TorsoFrames, out: Quaternion[]): Quaternion[] {
+  out.forEach((q, i) => localRotation(frames, i, q));
+  return out;
+}
+
 /** 一个关节相对父关节的转动 */
 function localRotation({ q }: TorsoFrames, joint: number, out: Quaternion): Quaternion {
   const parent = TORSO_PARENT[joint];

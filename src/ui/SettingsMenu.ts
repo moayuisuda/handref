@@ -1,7 +1,7 @@
-import { DETAIL_RANGE } from '../garment/garments';
+import { DETAIL } from '../garment/garments';
 import { languages, LOCALES, tr } from '../i18n';
-import { alterGarment, BACKGROUNDS, type AppState, type Store } from '../state';
-import { button, h, row, segmented, slider, swatches } from './controls';
+import { alterGarment, BACKGROUNDS, clothDetail, type AppState, type Store } from '../state';
+import { button, h, row, segmented, swatches } from './controls';
 
 /**
  * 右上角的设置：与正在画什么无关、调一次就不常动的选项。
@@ -14,25 +14,17 @@ export function settingsMenu(store: Store<AppState>): HTMLElement[] {
     { get: (s) => s.locale, set: (s, locale) => (s.locale = locale) },
   );
   LOCALES.forEach((locale, i) => locales.children[i].setAttribute('lang', languages[locale].tag));
-  // 与软硬一样按倍数的对数调节，最右边（默认）是版型原本的疏密
-  const detail = slider(
+  const detail = segmented(
     store,
-    tr((m) => m.settings.detail),
-    {
-      min: Math.log2(DETAIL_RANGE.min),
-      max: Math.log2(DETAIL_RANGE.max),
-      step: 0.25,
-      format: (v) => `×${(2 ** v).toFixed(2)}`,
-      ends: [tr((m) => m.settings.coarse), tr((m) => m.settings.fine)],
-      help: tr((m) => m.settings.detailHelp),
-    },
-    { get: (s) => Math.log2(s.garment.detail), set: (s, v) => alterGarment(s, (garment) => (garment.detail = 2 ** v)) },
+    [{ value: DETAIL.fast, label: tr((m) => m.settings.fast) }, { value: DETAIL.fine, label: tr((m) => m.settings.fine) }],
+    { get: (s) => clothDetail(s.garment), set: (s, v) => alterGarment(s, (garment) => (garment.chosenDetail = v)) },
   );
-  const menu = h('div', { id: 'settings', class: 'settings section-body', popover: 'auto' },
+  // 排版放在里层：display 写在浮层上会盖过浏览器对收起状态的隐藏
+  const menu = h('div', { id: 'settings', class: 'settings', popover: 'auto' }, h('div', { class: 'section-body' },
     row(store, tr((m) => m.settings.language), locales),
     row(store, tr((m) => m.settings.background), swatches(store, BACKGROUNDS, { get: (s) => s.view.background, set: (s, v) => (s.view.background = v) })),
-    detail,
-  );
+    row(store, tr((m) => m.settings.detail), detail, tr((m) => m.settings.detailHelp)),
+  ));
   // 开关交给浏览器（popovertarget）：自己在点击时开关，会和点外面关闭撞在一起，关了又开
   const open = button(store, { icon: 'settings', label: tr((m) => m.settings.title) }, () => {}, 'tool');
   open.setAttribute('popovertarget', menu.id);

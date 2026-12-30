@@ -1,4 +1,6 @@
 import { MAX_PARTS } from '../torso/partSet';
+import type { GpuProblem } from './clothProtocol';
+import { openCpuDevice } from './cpu/cpuDevice';
 import { TORSO_JOINT_COUNT } from '../torso/skeleton';
 import body from './shaders/body.wgsl?raw';
 import bodyContact from './shaders/bodyContact.wgsl?raw';
@@ -13,10 +15,13 @@ import motion from './shaders/motion.wgsl?raw';
 import weave from './shaders/weave.wgsl?raw';
 import stretch from './shaders/stretch.wgsl?raw';
 
-/** 布料模拟在显卡上运行的程序（WebGPU 计算着色器，shaders/）：编译，按变量名绑定缓冲 */
+/** 布料模拟的程序（WebGPU 计算着色器，shaders/）：编译，按变量名绑定缓冲。用不了 WebGPU 时由 CPU 运行同一份（cpu/） */
 
-/** 每个点或边分摊桶内图元的线程数，调度和着色器共享。 */
-export const SEARCH_LANES = 16;
+/**
+ * 查找接触时每个点或边由几个线程分摊桶内的图元，调度和着色器共享。显卡上避免一个线程独自遍历最密集的格子；
+ * CPU 依次执行各线程，分摊只会让周围的格子重复扫描。
+ */
+const SEARCH_LANES = { gpu: 16, cpu: 1 };
 export const GRID_TABLE = 16384;
 
 /** 对应 contactFind.wgsl 的 Grid，含一个分配计数器，Bucket 与 Entry 各占三个 u32。 */
@@ -27,7 +32,7 @@ export function gridBytes(capacity: number): number {
 /** 人台的距离场（BodyField.ts 写入数据） */
 export const field = `const JOINTS = ${TORSO_JOINT_COUNT}u;\nconst MAX_PARTS = ${MAX_PARTS}u;\n` + body;
 
-/** 各着色器的入口与它用到的变量；绑定的编号取自着色器里的声明 */
+/** 各着色器的入口与它用到的变量；绑定的编号取自着色器里的声明。SEARCH_LANES 随设备不同，编译时补上 */
 const PROGRAMS = [
   {
     code: common + support + motion,
@@ -66,7 +71,7 @@ const PROGRAMS = [
   { code: common + weave, kernels: { solveWeave: ['range', 'x', 'elements'] } },
   { code: common + bend, kernels: { solveBends: ['params', 'range', 'x', 'hinges', 'hingeWeight'] } },
   {
-    code: common + contactGeometry + `\nconst TABLE = ${GRID_TABLE}u;\nconst SEARCH_LANES = ${SEARCH_LANES}u;\n` + contactFind,
+    code: common + contactGeometry + `\nconst TABLE = ${GRID_TABLE}u;\n` + contactFind,
     kernels: {
       clearCrossings: ['params', 'counts', 'flags'],
       clearGrid: ['grid'],
@@ -75,6 +80,7 @@ const PROGRAMS = [
       gridVertices: ['params', 'x', 'grid', 'flags', 'counts', 'velocity', 'led', 'moves', 'searched'],
       findCrowded: ['params', 'x', 'moves', 'restPosition', 'grid', 'flags'],
       gridFaces: ['params', 'x', 'moves', 'grid', 'balls', 'flags', 'faces'],
+      findReached: ['params', 'x', 'moves', 'faces', 'counts', 'limbs', 'reached'],
       gridEdges: ['params', 'x', 'moves', 'grid', 'balls', 'flags', 'edges'],
       findCrossings: ['params', 'x', 'grid', 'balls', 'flags', 'faces', 'edges', 'counts', 'crossings'],
       findFaceContacts: ['params', 'x', 'moves', 'grid', 'balls', 'flags', 'faces', 'contacts', 'counts'],
@@ -98,7 +104,7 @@ const PROGRAMS = [
       applyPushes: ['params', 'x', 'previous', 'led', 'sum', 'bound', 'searched', 'moves', 'substep'],
       dampContacts: ['params', 'x', 'contacts', 'counts', 'sum', 'touching', 'velocity', 'restPosition'],
       applyDamping: ['params', 'sum', 'velocity', 'bound'],
-      pushLimbs: ['params', 'x', 'sum', 'faces', 'limbs', 'substep'],
+      pushLimbs: ['params', 'x', 'sum', 'faces', 'counts', 'limbs', 'reached', 'substep'],
       pushBoard: ['params', 'x', 'sum', 'faces', 'substep'],
       applyFaces: ['params', 'x', 'sum'],
     },
@@ -119,10 +125,9 @@ export interface BoundKernel {
   group: GPUBindGroup;
 }
 
-/** 分清浏览器没有提供适配器、设备创建失败和着色器编译失败。 */
 export class GpuOpenError extends Error {
-  constructor(readonly reason: 'adapter' | 'device' | 'pipeline', detail: string) {
-    super(detail);
+  constructor(readonly problem: GpuProblem) {
+    super(problem.detail);
   }
 }
 
@@ -133,7 +138,8 @@ const REQUESTS: readonly (GPURequestAdapterOptions | undefined)[] = [
   { featureLevel: 'compatibility' },
 ];
 
-async function requestDevice(gpu: GPU): Promise<GPUDevice> {
+async function requestDevice(gpu: GPU | undefined): Promise<GPUDevice> {
+  if (!gpu) throw new GpuOpenError({ reason: self.isSecureContext ? 'unsupported' : 'insecure', detail: 'WorkerNavigator.gpu missing' });
   const attempts: string[] = [];
   let reason: 'adapter' | 'device' = 'adapter';
   for (const options of REQUESTS) {
@@ -149,31 +155,40 @@ async function requestDevice(gpu: GPU): Promise<GPUDevice> {
       attempts.push(`${mode}: ${String(error)}`);
     }
   }
-  throw new GpuOpenError(reason, attempts.join(' / '));
+  throw new GpuOpenError({ reason, detail: attempts.join(' / ') });
 }
 
-/** 显卡设备与编译好的程序，各件衣服共用 */
+/** 计算设备与编译好的程序，各件衣服共用 */
 export class ClothGpu {
   private constructor(
     readonly device: GPUDevice,
+    /** 在哪里计算 */
+    readonly runsOn: 'gpu' | 'cpu',
     private readonly kernels: Map<string, Kernel>,
   ) {}
 
-  static async open(gpu: GPU): Promise<ClothGpu> {
+  get searchLanes(): number { return SEARCH_LANES[this.runsOn]; }
+
+  static async open(gpu: GPU | undefined): Promise<ClothGpu> {
     const device = await requestDevice(gpu);
     try {
-      return await ClothGpu.compile(device);
+      return await ClothGpu.compile(device, 'gpu');
     } catch (error) {
       device.destroy();
-      throw new GpuOpenError('pipeline', String(error));
+      throw new GpuOpenError({ reason: 'pipeline', detail: String(error) });
     }
   }
 
-  private static async compile(device: GPUDevice): Promise<ClothGpu> {
+  /** 由 CPU 运行同样的程序，给没有 WebGPU 的设备 */
+  static openCpu(): Promise<ClothGpu> {
+    return ClothGpu.compile(openCpuDevice(), 'cpu');
+  }
+
+  private static async compile(device: GPUDevice, runsOn: 'gpu' | 'cpu'): Promise<ClothGpu> {
     const kernels = new Map<string, Kernel>();
     await Promise.all(
       PROGRAMS.flatMap(({ code, kernels: entries }) => {
-        const module = device.createShaderModule({ code });
+        const module = device.createShaderModule({ code: `const SEARCH_LANES = ${SEARCH_LANES[runsOn]}u;\n${code}` });
         const numbers = new Map(Array.from(code.matchAll(/@binding\((\d+)\) var<[^>]+> (\w+)/g), ([, binding, name]) => [name, Number(binding)]));
         return Object.entries(entries).map(async ([entryPoint, names]) => {
           const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } });
@@ -181,7 +196,7 @@ export class ClothGpu {
         });
       }),
     );
-    return new ClothGpu(device, kernels);
+    return new ClothGpu(device, runsOn, kernels);
   }
 
   /** 把缓冲按变量名绑到程序上 */

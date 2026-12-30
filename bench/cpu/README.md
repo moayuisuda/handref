@@ -1,6 +1,6 @@
 # Cloth constraint benchmark
 
-This experiment compares a single-threaded WebAssembly SIMD implementation with WebGPU on the same pleated skirt snapshots. The application uses WebGPU for garments. The CPU implementation runs only in this benchmark.
+This experiment compares a single-threaded WebAssembly SIMD implementation with WebGPU on the same pleated skirt snapshots. The implementation here is hand-written and runs only in this benchmark. The application uses WebGPU, or its shaders compiled to WebAssembly by [src/garment/cpu](../../src/garment/cpu).
 
 ## Run
 

@@ -1,5 +1,5 @@
 // 找出下次查找之前可能碰到的点面、边边对，以及已经穿插的地方。
-// 顶点、三角形、边各按中心点登记在空间哈希的一格里，格子的边长不小于查找的范围，只须看周围 3×3×3 格。
+// 顶点、三角形、边各按中心点登记在一格里，格子的边长不小于查找的范围，只须看周围 3×3×3 格。
 // 先统计各桶的大小，分配互不重叠的连续区间，再按桶内序号写入图元。邻格再密也不必串行追链表。
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -42,9 +42,14 @@ struct Grid {
 /** 预测起点，后续分离时据此限制移动范围 */
 @group(0) @binding(14) var<storage, read_write> searched: array<vec4f>;
 
+@group(0) @binding(15) var<storage, read> limbs: array<Limb>;
+/** 到下次查找之前手臂可能碰到的三角形 */
+@group(0) @binding(16) var<storage, read_write> reached: array<u32>;
+
 struct Counts {
   contacts: atomic<u32>,
   crossings: atomic<u32>,
+  reached: atomic<u32>,
 }
 
 /** 附近有折过来的布；在已经穿插的地方（那里的接触不可信） */
@@ -54,7 +59,11 @@ const TANGLED = 2u;
 const FOLDED = 0.85;
 
 fn cellOf(p: vec3f, size: f32) -> vec3i { return vec3i(floor(p / size)); }
-fn bucketOf(c: vec3i) -> u32 { return u32((c.x * 92837111) ^ (c.y * 689287499) ^ (c.z * 283923481)) % TABLE; }
+/**
+ * 取格子坐标的低几位，合起来正好 TABLE 个桶：查找时看的 3×3×3 格必然在不同的桶里，同一个图元不会遇到两次。
+ * 同桶的别的格子至少隔 16 格，那里的图元过不了距离
+ */
+fn bucketOf(c: vec3i) -> u32 { return u32((c.x & 31) | ((c.y & 31) << 5u) | ((c.z & 15) << 10u)); }
 
 fn enroll(item: u32, cell: vec3i, radius: f32) {
   let bucket = bucketOf(cell);
@@ -120,11 +129,11 @@ fn edgeBall(e: vec2u) -> vec4f {
   let b = x[e.y].xyz;
   return vec4f((a + b) / 2.0, distance(a, b) / 2.0);
 }
-/** 两个球相距不超过 reach，并且 ball 确实登记在这一格（哈希相同的别的格子不算，免得同一对找到两次） */
-fn near(own: vec4f, ball: vec4f, reach: f32, cell: vec3i, size: f32) -> bool {
+/** 两个球相距不超过 reach */
+fn near(own: vec4f, ball: vec4f, reach: f32) -> bool {
   let d = own.xyz - ball.xyz;
   let far = own.w + ball.w + reach;
-  return dot(d, d) <= far * far && all(cellOf(ball.xyz, size) == cell);
+  return dot(d, d) <= far * far;
 }
 
 @compute @workgroup_size(64)
@@ -147,7 +156,10 @@ fn gridVertices(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= params.vertexCount) { return; }
   // 登记顶点时只写本点的预测，接触计数到后续派发才会用到，无需单独同步。
-  if (i == 0u) { atomicStore(&counts.contacts, 0u); }
+  if (i == 0u) {
+    atomicStore(&counts.contacts, 0u);
+    atomicStore(&counts.reached, 0u);
+  }
   let together = led[i].xyz * params.searchInterval;
   let own = velocity[i].xyz * params.h * params.searchInterval - together;
   moves[i] = Move(together, own * min(1.0, params.travel / max(length(own), 1e-12)));
@@ -198,6 +210,25 @@ fn gridFaces(@builtin(global_invocation_id) id: vec3u) {
   }
 }
 
+// 手臂每子步要把三角形推开好几遍（contactSolve.wgsl 的 pushLimbs），而衣服的大部分离手臂很远：先挑出够得着的。
+// 手臂取这一帧走到一半的位置，半径加上到两端还差的一半路程；三角形的球已含到下次查找之前的移动，
+// 子步中途各约束还没有收回的位移另留 travel 的余量
+@compute @workgroup_size(64)
+fn findReached(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= params.faceCount) { return; }
+  let f = faces[id.x].xyz;
+  let ball = faceBall(f);
+  let reach = ball.w + max(stride(f.x), max(stride(f.y), stride(f.z))) + params.travel;
+  for (var i = 0u; i < arrayLength(&limbs); i++) {
+    let limb = limbs[i];
+    let swept = max(distance(limb.A.xyz, limb.toA.xyz), distance(limb.B.xyz, limb.toB.xyz)) / 2.0;
+    let thick = max(max(limb.A.w, limb.B.w), max(limb.toA.w, limb.toB.w));
+    if (pointSegmentDistance(ball.xyz, (limb.A.xyz + limb.toA.xyz) / 2.0, (limb.B.xyz + limb.toB.xyz) / 2.0) > reach + swept + thick) { continue; }
+    reached[atomicAdd(&counts.reached, 1u)] = id.x;
+    return;
+  }
+}
+
 @compute @workgroup_size(64)
 fn gridEdges(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= params.edgeCount) { return; }
@@ -224,7 +255,7 @@ fn findCrossings(@builtin(global_invocation_id) id: vec3u) {
     let items = itemsIn(cell);
     for (var n = id.x % SEARCH_LANES; n < items.count; n += SEARCH_LANES) {
       let item = grid.entries[items.start + n].item;
-      if (!near(own, balls[item], 0.0, cell, params.faceCell)) { continue; }
+      if (!near(own, balls[item], 0.0)) { continue; }
       let f = faces[item].xyz;
       if (any(f == e.xxx) || any(f == e.yyy) || !pierce(x[e.x].xyz, x[e.y].xyz, x[f.x].xyz, x[f.y].xyz, x[f.z].xyz).valid) { continue; }
       let at = atomicAdd(&counts.crossings, 1u);
@@ -258,11 +289,13 @@ fn findFaceContacts(@builtin(global_invocation_id) id: vec3u) {
     let items = itemsIn(cell);
     for (var n = id.x % SEARCH_LANES; n < items.count; n += SEARCH_LANES) {
       let item = grid.entries[items.start + n].item;
-      if (!near(own, balls[item], margin, cell, params.faceCell)) { continue; }
+      if (!near(own, balls[item], margin)) { continue; }
       let f = faces[item].xyz;
       if (any(f == vec3u(p)) || immovable(vec4u(p, f))) { continue; }
-      let reach = margin + max(apart(p, f.x), max(apart(p, f.y), apart(p, f.z)));
-      if (triangleDistance(x[p].xyz, x[f.x].xyz, x[f.y].xyz, x[f.z].xyz) <= reach) { add(vec4u(p, f), 0u); }
+      // apart 要开很多次方，先用不小于它的 stride 之和筛掉大多数
+      let away = triangleDistance(x[p].xyz, x[f.x].xyz, x[f.y].xyz, x[f.z].xyz) - margin;
+      if (away > own.w + max(stride(f.x), max(stride(f.y), stride(f.z)))) { continue; }
+      if (away <= max(apart(p, f.x), max(apart(p, f.y), apart(p, f.z)))) { add(vec4u(p, f), 0u); }
     }
   }
 }
@@ -276,6 +309,7 @@ fn findEdgeContacts(@builtin(global_invocation_id) id: vec3u) {
   let i = grid.entries[slot].item;
   let e = edges[i];
   let own = balls[i];
+  let most = max(stride(e.x), stride(e.y));
   let margin = params.distance + params.slack;
   let home = cellOf(own.xyz, params.edgeCell);
   for (var k = 13u; k < 27u; k++) {
@@ -284,13 +318,14 @@ fn findEdgeContacts(@builtin(global_invocation_id) id: vec3u) {
     let items = itemsIn(cell);
     for (var n = id.x % SEARCH_LANES; n < items.count; n += SEARCH_LANES) {
       let item = grid.entries[items.start + n].item;
-      if ((k == 13u && item <= i) || !near(own, balls[item], margin, cell, params.edgeCell)) { continue; }
+      if ((k == 13u && item <= i) || !near(own, balls[item], margin)) { continue; }
       let f = edges[item];
       if (any(f == e.xx) || any(f == e.yy) || immovable(vec4u(e, f))) { continue; }
-      let reach = margin + max(max(apart(e.x, f.x), apart(e.x, f.y)), max(apart(e.y, f.x), apart(e.y, f.y)));
       // 两条边的先后固定按序号，与从哪一侧找到无关
       let pair = select(vec4u(f, e), vec4u(e, f), i < item);
-      if (segmentDistance(x[pair.x].xyz, x[pair.y].xyz, x[pair.z].xyz, x[pair.w].xyz) <= reach) { add(pair, EDGE_EDGE); }
+      let away = segmentDistance(x[pair.x].xyz, x[pair.y].xyz, x[pair.z].xyz, x[pair.w].xyz) - margin;
+      if (away > most + max(stride(f.x), stride(f.y))) { continue; }
+      if (away <= max(max(apart(e.x, f.x), apart(e.x, f.y)), max(apart(e.y, f.x), apart(e.y, f.y)))) { add(pair, EDGE_EDGE); }
     }
   }
 }

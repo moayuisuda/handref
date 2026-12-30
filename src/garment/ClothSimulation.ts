@@ -259,8 +259,11 @@ export class ClothSimulation {
     return { pattern: this.patternId, particles: this.positions.slice(), pose: poseArrays(this.pose) };
   }
 
-  /** 直接恢复求解网格，重建接触、细分曲面和辅料。首次受力前保持保存时的布形。 */
-  async restore({ pattern, particles, pose }: ClothShape): Promise<boolean> {
+  /**
+   * 直接恢复求解网格，重建接触、细分曲面和辅料。settled：布形已经停稳，首次受力前保持不动；
+   * 面料与存下布形时不同则为 false，从它开始接着模拟
+   */
+  async restore({ pattern, particles, pose }: ClothShape, settled = true): Promise<boolean> {
     const { solver, mesh } = this;
     const valid = (data: Float32Array, length: number) =>
       data instanceof Float32Array && data.length === length && data.every(Number.isFinite);
@@ -273,8 +276,14 @@ export class ClothSimulation {
     this.pull(frames);
     await solver.locate(this.body);
     this.updateSurface();
-    this.rest.asleep = true;
+    this.rest.asleep = settled;
     return true;
+  }
+
+  /** 换面料的软硬、折痕：从现在的布形接着模拟，只有褶子随之变化 */
+  tune(fabric: Fabric): void {
+    this.solver.tune(fabric);
+    this.rest.wake();
   }
 
   /** 人台接着要到的姿态。目标不动时每帧都会收到同一个，不重复记：走不直的路要逐个检查（prepare），越积越多会越走越慢 */
@@ -303,7 +312,7 @@ export class ClothSimulation {
     const moving = this.prepare(dt, wind, null);
     const landed = !moving ? await this.solver.finish() : await this.solver.stream(dt, gravity, this.body);
     if (landed) {
-      this.rest.observe(this.solver.positions);
+      this.rest.observe(this.solver.positions, stepDuration(dt));
       this.show(landed);
     }
     return moving || landed !== null;
@@ -313,7 +322,7 @@ export class ClothSimulation {
   private async advance(gravity: Vector3, dt: number, wind: WindState, grab: ClothGrab | null): Promise<boolean> {
     if (!this.prepare(dt, wind, grab)) return false;
     await this.solver.step(dt, gravity, this.body, this.grip?.data);
-    this.rest.observe(this.solver.positions);
+    this.rest.observe(this.solver.positions, stepDuration(dt));
     return true;
   }
 

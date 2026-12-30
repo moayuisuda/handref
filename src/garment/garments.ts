@@ -732,6 +732,8 @@ export const DEFAULT_PLEATED_LENGTH = Math.round(pleated.length * 100);
 
 /** 衬衫袖长的调节范围：袖口到手臂的哪里（1 为手肘，2 为手腕），最短一档没有袖子。再往上，宽松版的袖口会高过袖窿底 */
 export const SLEEVE_LENGTH = { min: 0.5, max: 2, step: 0.05 };
+/** 没调过时的体型、版型和扣法 */
+export const DEFAULT_CUT = { upperFigure: 'male', fit: 'regular', sleeve: SLEEVE_LENGTH.max, pleatedLength: null, unbuttoned: 0 } as const satisfies { upperFigure: UpperFigure; fit: ShirtFit; sleeve: number; pleatedLength: number | null; unbuttoned: number };
 /** 袖口在小臂中段以上时去掉袖头：袖头按手腕收紧，再往上扣不住 */
 const CUFF_FROM = 1.5;
 /** 到上臂的这个位置为止是直筒的短袖，再长才向手腕收细 */
@@ -765,8 +767,8 @@ export function sizedGarment(spec: GarmentSpec, pleatedLength: number | null, sl
   return spec.style === 'pleated' && pleatedLength !== null ? resizePleats(spec, pleatedLength) : spec;
 }
 
-/** 网格点数是版型原本的几倍，对所有衣服生效：最精细就是版型定的疏密，只能往粗调 */
-export const DETAIL_RANGE = { min: 0.25, max: 1 };
+/** 模型精度的两档，对所有衣服生效：网格点数是版型原本的几倍。性能优先时网格稀疏，算得快 */
+export const DETAIL = { fast: 0.25, fine: 1 } as const;
 
 /**
  * 网格的点数减到原来的 detail 倍，成衣尺寸不变。百褶裙的竖线要落在折痕上，每个褶按整数格减，横线跟着走；

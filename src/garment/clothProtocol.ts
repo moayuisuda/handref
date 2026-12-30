@@ -1,6 +1,6 @@
 import { TORSO_JOINT_COUNT, type TorsoFrames } from '../torso/skeleton';
 import type { UpperFigure } from '../torso/figures';
-import type { FabricTuning, GarmentKind, ShirtFit } from './garments';
+import { garmentSpec, type FabricTuning, type GarmentKind, type ShirtFit } from './garments';
 import type { CutSheet } from './cut';
 import type { Trims } from './trims';
 import type { WindState } from './Wind';
@@ -66,9 +66,21 @@ export interface DressOptions {
   pleatedLength: number | null;
   tuning: FabricTuning;
   unbuttoned: number;
-  /** 模型精度：网格点数是原来的几倍（DETAIL_RANGE） */
+  /** 模型精度：网格点数是原来的几倍（DETAIL） */
   detail: number;
 }
+
+/** 裁片和扣法是否相同，面料可以不同。版型不分体型、合身度的衣服，选了什么都一样 */
+export const sameCut = (a: DressOptions, b: DressOptions): boolean =>
+  garmentSpec(a.kind, a.fit, a.upperFigure) === garmentSpec(b.kind, b.fit, b.upperFigure) &&
+  a.pleatedLength === b.pleatedLength && a.sleeve === b.sleeve && a.unbuttoned === b.unbuttoned && a.detail === b.detail;
+
+/** 做出来是不是同一件 */
+export const sameDress = (a: DressOptions, b: DressOptions): boolean =>
+  sameCut(a, b) && a.tuning.stiffness === b.tuning.stiffness && a.tuning.sharpness === b.tuning.sharpness;
+
+/** 穿好后直接还原的布形：存档，或本地算过的（foldCache.ts），或预先算好的默认姿势（baked.ts） */
+export type Restore = ClothShape | 'default';
 
 /** 按下时点中的显示三角形、重心坐标，以及指针从按下处移动的距离（人体空间，米）。 */
 export interface ClothGrab {
@@ -83,13 +95,23 @@ export type ClothRestart = 'standing' | 'frontSeat' | 'drape' | 'lift';
 /** 主线程 → Worker */
 export type ClothRequest =
   /** 穿上一件衣服（或重新穿上）：id 用来丢弃之前那件的过期结果；fit 为衬衫的版型，tuning 为面料参数，unbuttoned 按位记录解开的衬衫纽扣 */
-  | ({ type: 'dress'; id: number; restore?: ClothShape } & DressOptions)
+  | ({ type: 'dress'; id: number; restore?: Restore } & DressOptions)
+  /** 换这件衣服的软硬、折痕，布从现在的样子接着变 */
+  | { type: 'tune'; id: number; tuning: FabricTuning }
+  /** 正穿着的衣服直接换成这份布形 */
+  | { type: 'restore'; id: number; shape: ClothShape }
   /** 推进一帧：上一帧之后人台依次经过的姿态（最后一个是现在的），重置时从站立起步，或在目标姿势直接铺裙子 */
   | { type: 'step'; id: number; route: PoseArrays[]; restart: ClothRestart | null; wind: WindState; grab: ClothGrab | null; dt: number };
 
 /** 只传递可跨线程复制的诊断数据，界面按当前语言提供处理建议。 */
 export interface ClothFailure {
-  reason: 'worker' | 'insecure' | 'unsupported' | 'adapter' | 'device' | 'pipeline' | 'simulation';
+  reason: 'worker' | 'simulation';
+  detail: string;
+}
+
+/** 不用 WebGPU 的原因：不是安全连接，浏览器没有提供，没有适配器，设备创建失败，着色器编译失败，网址指定用 CPU（?cpu） */
+export interface GpuProblem {
+  reason: 'insecure' | 'unsupported' | 'adapter' | 'device' | 'pipeline' | 'disabled';
   detail: string;
 }
 
@@ -99,7 +121,11 @@ export type ClothResponse =
   | { type: 'dressed'; id: number; garment: DressedGarment; frame: DressedFrame; restored?: DressedFrame }
   /** 一帧的结果；布料静止、人台不动、没有风时没有新形状（frame 为 null） */
   | { type: 'stepped'; id: number; frame: DressedFrame | null }
+  /** 换成指定布形后的样子；网格不同、不能用时 frame 为 null */
+  | { type: 'restored'; id: number; frame: DressedFrame | null }
   | { type: 'unavailable'; id: number; failure: ClothFailure }
+  /** 改由 CPU 计算。这次的衣服没有做，等主线程按 CPU 的默认精度重新发来 */
+  | { type: 'software'; problem: GpuProblem }
   /** 显卡设备丢失（驱动重启、系统休眠），要重新穿上 */
   | { type: 'lost' };
 

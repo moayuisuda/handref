@@ -27,6 +27,8 @@ it('整站构建可独立加载模型、运行库、布料 Worker 与字体，�
     expect(rule).toContain('Cross-Origin-Resource-Policy: same-origin');
     expect(rule).not.toContain('Cache-Control:');
   }
+  // 没有 WebGPU 时几个线程共用内存计算布料，浏览器只在跨源隔离的页面里允许
+  expect(rules[0]).toBe('/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp');
   const html = files.get('/index.html').toString();
   const entry = files.get(html.match(/<script type="module"[^>]*src="([^"]+)"/)[1]).toString();
   expect(html).not.toContain('importmap');

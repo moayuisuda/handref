@@ -1,3 +1,4 @@
+import { database } from '../core/database';
 import type { AppState } from '../state';
 import { presetSeat } from '../torso/presets';
 import type { ClothShape, DressOptions } from './clothProtocol';
@@ -29,7 +30,7 @@ export function applyRecord(s: AppState, record: ClothRecord): void {
       g.unbuttoned = options.unbuttoned;
     }
   } else if (options.kind === 'pleated') g.pleatedLength = options.pleatedLength;
-  g.detail = options.detail;
+  g.chosenDetail = options.detail;
   g.tuning[options.kind] = { ...options.tuning };
   g.wind[options.kind] = { ...wind };
   Object.assign(g[subject], { angles: angles.slice(), presetId, seat: seat ? presetSeat(seat) : null });
@@ -38,24 +39,7 @@ export function applyRecord(s: AppState, record: ClothRecord): void {
 }
 
 export const TABLE = 'folds';
-let connection: Promise<IDBDatabase> | undefined;
-
-export function openArchive(): Promise<IDBDatabase> {
-  return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('handref', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(TABLE);
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onversionchange = () => db.close();
-      db.onclose = () => { connection = undefined; };
-      resolve(db);
-    };
-  }).catch((error) => {
-    connection = undefined;
-    throw error;
-  });
-}
+export const openArchive = database('handref', (db) => db.createObjectStore(TABLE));
 
 // 自动记录不在命名空间内，即使用户把存档取名为 draft 也不会冲突。
 function recordKey(kind: GarmentKind, name?: string): string[] {

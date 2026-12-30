@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { ClothSimulation } from '../../src/garment/ClothSimulation';
-import { DETAIL_RANGE, GARMENT_KINDS, remeshed } from '../../src/garment/garments';
+import { DETAIL, GARMENT_KINDS, remeshed } from '../../src/garment/garments';
 import { buildGarment } from '../../src/garment/pattern';
 import { defaultPose } from '../../src/garment/poses';
 import { BOARD } from '../../src/torso/stool';
@@ -9,8 +9,8 @@ import { selfCrossings } from '../selfIntersection';
 import { meshOf, specOf } from './fixtures';
 import { playPreset, standUp } from './playback';
 
-it.each(GARMENT_KINDS)('模型精度调到最粗，点数跟着减，换到默认姿势后布面不穿过自己（%s）', async (kind) => {
-  const spec = remeshed(specOf(kind), DETAIL_RANGE.min), mesh = buildGarment(spec);
+it.each(GARMENT_KINDS)('模型精度选性能，点数跟着减，换到默认姿势后布面不穿过自己（%s）', async (kind) => {
+  const spec = remeshed(specOf(kind), DETAIL.fast), mesh = buildGarment(spec);
   // 百褶裙的腰头下、过膝处和浴衣的帯里不能太粗，约剩一半，其余约四分之一
   expect(mesh.positions.length / meshOf(kind).positions.length).toBeLessThan(0.55);
   const cloth = new ClothSimulation(gpu, mesh, spec.fabric);
@@ -23,7 +23,7 @@ it.each(GARMENT_KINDS)('模型精度调到最粗，点数跟着减，换到默�
 });
 
 it('长裙的格子比坐板还厚时，坐下后裙摆绕过板沿，没有三角形被坐板戳穿', async () => {
-  const spec = remeshed(specOf('skirt'), DETAIL_RANGE.min), mesh = buildGarment(spec), { index } = mesh;
+  const spec = remeshed(specOf('skirt'), DETAIL.fast), mesh = buildGarment(spec), { index } = mesh;
   const cloth = new ClothSimulation(gpu, mesh, spec.fabric);
   try {
     await playPreset(cloth, await standUp(cloth, spec.fabric), 'sit', 30, 120);

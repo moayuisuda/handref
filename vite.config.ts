@@ -79,6 +79,9 @@ function apkLink(): Plugin {
   return { name: 'apk-link', transformIndexHtml: (html) => html.replace('%APK_URL%', apk(version)) };
 }
 
+/** 跨源隔离：没有 WebGPU 时，布料由几个线程共用内存一起算（src/garment/cpu/cpuDevice.ts），浏览器只在这样的页面里允许 */
+const ISOLATION = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
+
 // Pages 按请求路径应用缓存规则。只给本次构建实际生成的静态资源长缓存，
 // 避免部署交替期间，旧版本把新版本尚不存在的脚本缓存为错误页面。
 function assetHeaders(): Plugin {
@@ -91,11 +94,12 @@ function assetHeaders(): Plugin {
       // embeds without tying the build to a production or preview hostname.
       const sameOrigin = ['/assets/*', '/models/*'].map(path =>
         `${path}\n  ! Access-Control-Allow-Origin\n  Cross-Origin-Resource-Policy: same-origin\n`);
+      const isolated = '/*\n' + Object.entries(ISOLATION).map(([name, value]) => `  ${name}: ${value}\n`).join('');
       const cache = Object.keys(bundle)
         .filter((path) => path.startsWith('assets/'))
         .sort()
         .map((path) => `/${path}\n  Cache-Control: public, max-age=31536000, immutable\n`);
-      this.emitFile({ type: 'asset', fileName: '_headers', source: [...sameOrigin, ...cache].join('\n') });
+      this.emitFile({ type: 'asset', fileName: '_headers', source: [isolated, ...sameOrigin, ...cache].join('\n') });
     },
   };
 }
@@ -103,6 +107,8 @@ function assetHeaders(): Plugin {
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
   worker: { plugins: () => [compactWgsl()] },
+  server: { headers: ISOLATION },
+  preview: { headers: ISOLATION },
   plugins: [publicFiles(), trackingAssets(), pageLanguage(), apkLink(), assetHeaders()],
   // 构建的页面：工具与说明页（bench 等开发工具页不参与构建）
   build: {

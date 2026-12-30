@@ -1,4 +1,4 @@
-import { GARMENT_KINDS, KINDS, OUTFIT_KINDS, TOP_KINDS, defaultTuning, defaultWind, stiffnessFixed, type FabricTuning, type GarmentKind } from '../garment/garments';
+import { DETAIL, GARMENT_KINDS, KINDS, OUTFIT_KINDS, TOP_KINDS, defaultTuning, defaultWind, stiffnessFixed, type FabricTuning, type GarmentKind } from '../garment/garments';
 import type { ClothRecord } from '../garment/clothArchive';
 import { CALM, type WindState } from '../garment/Wind';
 import { CATEGORIES, type Category } from '../torso/figures';
@@ -24,11 +24,23 @@ function sleevePosition(target: { sleeve: number }, adjustable = true): boolean 
   return true;
 }
 
-/** 模型精度原来不可调，都是现在的 1 倍。返回是否有改动 */
+/** 布形存档：模型精度原来不可调，都是现在的 1 倍。返回是否有改动 */
 function originalDetail(target: { detail?: number }): boolean {
   if (target.detail !== undefined) return false;
   target.detail = 1;
   return true;
+}
+
+/**
+ * 设置里原来总记着精度，没调过就是 1 倍；现在只记用户选定的，没选过为 null。
+ * 精度原来能连续调，现在只有两档，中间的（旧设置，或读取旧存档带来的）换成较近的一档。返回是否有改动
+ */
+function chosenDetail(garment: { chosenDetail?: number | null; detail?: number }): boolean {
+  const { chosenDetail: before, detail = DETAIL.fine } = garment;
+  const chosen = before !== undefined ? before : detail === DETAIL.fine ? null : detail;
+  delete garment.detail;
+  garment.chosenDetail = chosen && (chosen > Math.sqrt(DETAIL.fast * DETAIL.fine) ? DETAIL.fine : DETAIL.fast);
+  return garment.chosenDetail !== before;
 }
 
 /** 设置里存着每一件衣服的面料参数和风：新增的衣服用默认值补上。返回是否有改动 */
@@ -130,7 +142,7 @@ export async function migrateStoredData(): Promise<void> {
   const results = await Promise.allSettled([
     rewriteSettings((settings) => {
       const { garment } = settings;
-      return [opaqueCloth(settings), ownCategory(settings), ...CATEGORIES.map((category) => savedPose(garment[category])), ...CATEGORIES.map((category) => ownPoses(garment[category])), sleevePosition(garment), originalDetail(garment), windPerGarment(garment as OldWind), newGarments(garment), ...GARMENT_KINDS.map((kind) => fixedStiffness(kind, garment.tuning[kind]))].includes(true);
+      return [opaqueCloth(settings), ownCategory(settings), ...CATEGORIES.map((category) => savedPose(garment[category])), ...CATEGORIES.map((category) => ownPoses(garment[category])), sleevePosition(garment), chosenDetail(garment), windPerGarment(garment as OldWind), newGarments(garment), ...GARMENT_KINDS.map((kind) => fixedStiffness(kind, garment.tuning[kind]))].includes(true);
     }),
     rewriteCloths((record) => [ownFigure(record), wristAngles(record.angles), sleevePosition(record.options, record.options.kind === 'shirt'), originalDetail(record.options), fixedStiffness(record.options.kind, record.options.tuning), ownRecordPose(record), presetAngles(record), recutBottom(record)].includes(true)),
   ]);
