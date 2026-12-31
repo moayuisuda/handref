@@ -2,14 +2,15 @@ import { Box3, Vector3 } from 'three';
 import { GripMotion } from '../../src/ui/ClothDrag';
 import { describe, expect, it } from 'vitest';
 import { ClothSimulation } from '../../src/garment/ClothSimulation';
-import { CALM } from '../../src/garment/Wind';
+import { CALM, DEFAULT_WIND } from '../../src/garment/Wind';
+import { DETAIL, remeshed } from '../../src/garment/garments';
 import { buildGarment, type GarmentMesh } from '../../src/garment/pattern';
 import { torsoAnglesById } from '../../src/torso/presets';
 import { SIDES, TORSO_CHILD, limbName, torsoJoint } from '../../src/torso/skeleton';
 import { gpu } from '../gpu';
 import { selfCrossings } from '../selfIntersection';
 import { framesOf, specOf, meshOf } from './fixtures';
-import { openings, measureEdges, coverageAlong, piercedLegs, foldDirections } from './measure';
+import { openings, measureEdges, coverageAlong, piercedLegs, foldDirections, deepestSink } from './measure';
 import { simulate, standUp } from './playback';
 
 /** 从显示曲面取抓点，经过与页面一致的细分权重映射。 */
@@ -132,6 +133,26 @@ describe('服装预设起步和布料拉扯', () => {
       expect(foldDirections(cloth.positions, mesh)).not.toContain(-1);
       expect(selfCrossings(cloth.surface.positions, cloth.surface.index), '松手后的显示面').toHaveLength(0);
       expect(piercedLegs(cloth, mesh.index)).toBe(0);
+    } finally {
+      cloth.dispose();
+    }
+  });
+
+  it('蹲着把长裙朝膝盖外侧拽，松手后大腿不从粗网格的布面里顶出来', async () => {
+    const spec = remeshed(specOf('skirt'), DETAIL.fast), mesh = buildGarment(spec);
+    const cloth = new ClothSimulation(gpu, mesh, spec.fabric), squat = torsoAnglesById('squat');
+    try {
+      await standUp(cloth, spec.fabric);
+      await simulate(cloth, mesh.stand, [[squat, 7, 180]], 60, DEFAULT_WIND);
+      const { vertices } = gripAt(cloth, new Vector3(0.12, 0.45, 0.29));
+      // 指针落在大腿的另一侧：直线拽过去要穿过腿
+      const to = new Vector3(0, -0.12, 0.18);
+      for (let i = 1; i <= 60; i++) {
+        const offset = to.clone().multiplyScalar(Math.min(1, i / 36)).toArray();
+        await cloth.step(new Vector3(0, -9.8, 0), 1 / 60, DEFAULT_WIND, { id: 1, vertices, weights: [1 / 3, 1 / 3, 1 / 3], offset });
+      }
+      await simulate(cloth, squat, [[squat, 7, 90]], 60, DEFAULT_WIND);
+      expect(deepestSink(cloth, mesh.index)).toBeLessThan(0.015);
     } finally {
       cloth.dispose();
     }

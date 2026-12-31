@@ -1,6 +1,6 @@
 import { BUTTON_THICKNESS, COMPRESSED_GAP, PLACKET_GAP, SHANK_LENGTH, SLOT_HALF, SLOT_RADIUS, SHANK_RADIUS } from './placket';
 import { Vector3 } from 'three';
-import type { BodyShape } from '../torso/bodyShape';
+import type { BodyShape, ClothRoom } from '../torso/bodyShape';
 import type { Figure } from '../torso/figures';
 import { fromWords } from '../torso/partSet';
 import { copyFrames, createFrames, type TorsoFrames } from '../torso/skeleton';
@@ -113,8 +113,10 @@ export interface ClothInput extends ClothPattern {
   leash: Float32Array;
   /** 人台站在地上（y = 0）、可能坐着凳子：布也落在上面（torso/stool.ts） */
   grounded: boolean;
-  /** 人台手臂上的圆台个数（BodyShape.sweptLimbs）：袖子的布面也不能被它们穿过。没有手臂为 0 */
+  /** 人台手臂、腿上的圆台个数（BodyShape.sweptLimbs）：布面也不能被它们穿过 */
   limbs: number;
+  /** 裤腿套在每条腿上（ClothRoom.legged） */
+  legged: boolean;
   /** 身前叠着几层布（GarmentMesh.layers） */
   layers?: number;
   open: ReadonlySet<number>;
@@ -174,10 +176,11 @@ export class ClothSolver {
   private readonly field: BodyField;
   /** 自碰撞时两层布之间保持的距离（米）：由面料的 layerGap 给出，默认各占一个布料厚度；不超过网格边长的一半，再大平整的布会被相邻的格子撑开 */
   readonly selfDistance: number;
-  /** 肘窝、膝窝里的缝的单侧宽度（BodyShape）：正好夹得下两层布，各自离开缝壁 thickness，彼此相距 selfDistance */
-  readonly crevice: number;
-  /** 膝、小腿、脚背贴地时离地留出的高度（米）：每层布在地上对折成两层，上下两面各离人台、地面 thickness */
-  readonly underfoot: number;
+  /**
+   * 人台给布让出的地方。缝正好夹得下两层布，各自离开缝壁 thickness，彼此相距 selfDistance；
+   * 贴地处每层布在地上对折成两层，上下两面各离人台、地面 thickness
+   */
+  readonly room: ClothRoom;
 
   private fabric: Fabric;
   private readonly leash: Float32Array;
@@ -207,7 +210,7 @@ export class ClothSolver {
     private readonly gpu: ClothGpu,
     input: ClothInput,
   ) {
-    const { positions, index, fabric, leash, grounded, limbs, layers = 1, backstop } = input;
+    const { positions, index, fabric, leash, grounded, limbs, legged, layers = 1, backstop } = input;
     this.device = gpu.device;
     this.collarStart = input.collarStart;
     this.count = positions.length / 3;
@@ -230,9 +233,12 @@ export class ClothSolver {
     const meanEdge = edges.length.reduce((sum, l) => sum + l, 0) / edges.length.length;
     this.selfDistance = Math.min(fabric.layerGap ?? 2 * fabric.thickness, MESH_SHARE * meanEdge);
     this.touched = new Float64Array(this.count);
-    this.crevice = this.selfDistance / 2 + fabric.thickness;
-    this.underfoot = 2 * fabric.thickness + (2 * layers - 1) * this.selfDistance;
-    this.field = new BodyField(input.figure, this.crevice, this.underfoot);
+    this.room = {
+      crevice: this.selfDistance / 2 + fabric.thickness,
+      underfoot: 2 * fabric.thickness + (2 * layers - 1) * this.selfDistance,
+      legged,
+    };
+    this.field = new BodyField(input.figure, this.room);
     this.inverseMass = vertexInverseMass(input, fabric.density, input.collarStart);
     this.buffers = this.createBuffers(index, input.overlap, input.open);
     this.passes = this.createPasses(input);
@@ -647,7 +653,7 @@ export class ClothSolver {
       substeps, board ? BOARD.z : STOOL.z, STOOL.radius, STOOL.round, this.stool, stool,
       PLACKET_GAP, COMPRESSED_GAP, SHANK_LENGTH, this.releaseStep, RELEASE_STEPS, RELEASE_FORCE,
       BOARD.width / 2, BOARD.height / 2, BOARD.depth / 2, board ? BOARD.round : 0,
-      GRIP_SPEED * SUBSTEP, fabric.density,
+      GRIP_SPEED * SUBSTEP, this.room.underfoot,
     ], floats.length + 4);
     return data;
   }

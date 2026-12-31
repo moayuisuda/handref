@@ -92,8 +92,7 @@ function garmentOf({ sheet, collar, buttons, fasteners, belt, panel, sash, seamL
   const fabric: GarmentPart[] = [{ material: 'cloth', start: 0, count: sashStart }];
   if (sash !== undefined) fabric.push({ material: 'sash', start: sashStart, count: cloth.length - sashStart });
   return {
-    crevice: body.crevice,
-    underfoot: body.underfoot,
+    room: body.room,
     index: Uint32Array.from([...cloth, ...(belt?.index ?? []).map((v) => v + beltStart)]),
     parts: [...fabric, ...(belt?.parts ?? []).map((part) => ({ ...part, start: part.start + cloth.length }))],
     uv: Float32Array.from([...uv, ...(trim?.uv ?? []), ...(facing?.uv ?? []), ...(belt?.uv ?? [])]),

@@ -1,4 +1,5 @@
 import { database } from '../core/database';
+import { figureFor } from '../torso/figures';
 import type { Seat } from '../torso/stool';
 import type { ClothShape, DressOptions } from './clothProtocol';
 import { garmentSpec, tunedFabric } from './garments';
@@ -22,12 +23,16 @@ const open = database('handref-folds', (db) => db.createObjectStore(TABLE).creat
 
 /**
  * 一套搭配：裁法、扣子、精度、面料、姿势、风。用面料、关节的数值而不是它们的名字：
- * 以后改了面料或预设的角度，旧的自然对不上。版型改了的，还原时由网格的编号查出来
+ * 以后改了面料或预设的角度，旧的自然对不上。版型改了的，还原时由网格的编号查出来。
+ * 有腿的人台上，除了西裤都多一项膝窝里缝的宽度：以前也留着缝，那时算的裙摆会夹在里面
  */
 export function foldKey(options: DressOptions, angles: readonly number[], seat: Seat | null, { speed, azimuth }: WindState): string {
   const { kind, fit, upperFigure, sleeve, pleatedLength, unbuttoned, detail, tuning } = options;
-  const fabric = tunedFabric(garmentSpec(kind, fit, upperFigure), tuning);
-  return JSON.stringify([kind, kind === 'shirt' ? fit : null, upperFigure, sleeve, pleatedLength, unbuttoned, detail, fabric, angles, seat, speed > 0 ? [speed, azimuth] : null]);
+  const spec = garmentSpec(kind, fit, upperFigure);
+  const fabric = tunedFabric(spec, tuning);
+  const figure = figureFor(spec.category, upperFigure);
+  const kneeGap = figure.grounded && kind !== 'trousers' ? [0] : [];
+  return JSON.stringify([kind, kind === 'shirt' ? fit : null, upperFigure, sleeve, pleatedLength, unbuttoned, detail, fabric, angles, seat, speed > 0 ? [speed, azimuth] : null, ...kneeGap]);
 }
 
 export async function readFold(key: string): Promise<ClothShape | undefined> {

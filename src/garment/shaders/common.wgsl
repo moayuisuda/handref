@@ -57,9 +57,10 @@ struct Params {
   boardY: f32,
   boardZ: f32,
   boardRound: f32,
-  /** 抓取每子步最大行程（米）、布的面密度（kg/m²） */
+  /** 抓取每子步最大行程（米） */
   gripTravelLimit: f32,
-  density: f32,
+  /** 腿贴地时给压在下面的布留的高度（ClothRoom.underfoot） */
+  underfoot: f32,
 }
 
 /** 一点从这次查找接触到下次查找之间预计的位移：被人台带着走的，布自己相对人台走的（可能中途停下） */

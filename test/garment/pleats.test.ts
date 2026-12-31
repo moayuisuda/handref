@@ -8,7 +8,7 @@ import { torsoAnglesById } from '../../src/torso/presets';
 import { gpu } from '../gpu';
 import { selfCrossings } from '../selfIntersection';
 import { framesOf, specOf, meshOf } from './fixtures';
-import { foldDirections, creaseTurn } from './measure';
+import { foldDirections, creaseTurn, deepestSink } from './measure';
 import { playPreset, simulate, standUp } from './playback';
 
 function foldedShare(x: Float32Array, mesh: GarmentMesh): number {
@@ -101,6 +101,18 @@ describe('下装的布料模拟', () => {
     try {
       await playPreset(cloth, await standUp(cloth, spec.fabric), pose, 60, 200);
       expect(selfCrossings(cloth.positions, mesh.index)).toEqual([]);
+    } finally {
+      cloth.dispose();
+    }
+  });
+
+  it('吹着风蹲下，裙摆不会被吹进大腿和小腿之间夹住', async () => {
+    const mesh = meshOf('pleated'), { fabric } = specOf('pleated');
+    const cloth = new ClothSimulation(gpu, mesh, fabric), squat = torsoAnglesById('squat');
+    try {
+      await standUp(cloth, fabric);
+      await simulate(cloth, mesh.stand, [[squat, 7, 120]], 60, DEFAULT_WIND);
+      expect(deepestSink(cloth, mesh.index)).toBeLessThan(0.015);
     } finally {
       cloth.dispose();
     }

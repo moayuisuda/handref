@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { BodyShape, solidCut } from '../torso/bodyShape';
+import { BodyShape, solidCut, type ClothRoom } from '../torso/bodyShape';
 import type { Figure } from '../torso/figures';
 import { MAX_PARTS, toWords } from '../torso/partSet';
 import { TORSO_JOINT_COUNT } from '../torso/skeleton';
@@ -20,14 +20,13 @@ export class BodyField {
   private readonly words = new Uint32Array(this.data);
   private readonly shape: BodyShape;
 
-  /** crevice、underfoot 同 BodyShape */
-  constructor(figure: Figure, crevice: number, underfoot: number) {
-    this.shape = new BodyShape(figure, crevice, underfoot);
+  constructor(figure: Figure, room: ClothRoom) {
+    this.shape = new BodyShape(figure, room);
     const { floats, words, shape: { parts, shins, crevices } } = this;
     words[0] = figure.primitives.length;
-    floats[1] = crevice;
+    floats[1] = room.crevice;
     words.set(toWords(shins), 2);
-    floats[5] = underfoot;
+    floats[5] = room.underfoot;
     parts.presses.forEach(({ one, other, joined }, i) => words.set([one, other, joined].flatMap(toWords), PRESSES + PRESS * i));
     crevices.forEach(({ leg, proximal, distal, length }, i) => {
       const o = CREVICES + CREVICE * i;

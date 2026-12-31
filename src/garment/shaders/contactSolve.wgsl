@@ -36,7 +36,7 @@ const GROUP_SIZE = 64u;
 @group(0) @binding(19) var<storage, read_write> separationAtStart: array<f32>;
 @group(0) @binding(20) var<storage, read_write> gapAtStart: array<vec4f>;
 
-/** 手臂的一段圆台：两端的球心与半径，这一帧开始时（A、B）与结束时（toA、toB） */
+/** 手臂、腿的一段圆台：两端的球心与半径，这一帧开始时（A、B）与结束时（toA、toB） */
 struct Limb {
   A: vec4f,
   B: vec4f,
@@ -415,8 +415,8 @@ fn slipOff(a: vec4f, b: vec4f, p: vec3f, q: vec3f, r: vec3f) -> Press {
   return Press(weight, b.xyz - a.xyz, b.w);
 }
 
-// 手臂推开布的三角形。人台平时只与布点接触（motion.wgsl）；宽大的袖子被风绷开、或被手腕顶住时，手臂会从几个布点之间钻出去。
-// 布点已隔开一个布厚，这里只要求三角形不陷进手臂
+// 手臂、腿推开布的三角形。人台平时只与布点接触（motion.wgsl）；宽大的袖子被风绷开、裙子被拽着绷在大腿上时，
+// 手臂、腿会从几个布点之间钻出去。布点已隔开一个布厚，这里只要求三角形不陷进去
 @compute @workgroup_size(GROUP_SIZE)
 fn pushLimbs(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= params.faceCount) { return; }
@@ -435,7 +435,9 @@ fn pushLimbs(@builtin(global_invocation_id) id: vec3u) {
     if (press.depth == 0.0) { press = sinkIn(a, b, p, q, r); }
     let gap = length(press.away);
     let total = dot(w, press.weight * press.weight);
-    if (press.depth <= 0.0 || gap < 1e-9 || total == 0.0) { continue; }
+    // 压在小腿、脚背下面的布不算陷进去，否则会被推到地面以下
+    let height = dot(press.weight, vec3f(p.y, q.y, r.y)) - params.floor;
+    if (press.depth <= 0.0 || height < params.underfoot || gap < 1e-9 || total == 0.0) { continue; }
     for (var k = 0u; k < 3u; k++) {
       let share = w[k] * press.weight[k];
       if (share > 0.0) { accumulate(f[k], press.away * (share * press.depth / (total * gap)), FIXED, 1); }
@@ -478,7 +480,7 @@ fn pushBoard(@builtin(global_invocation_id) id: vec3u) {
   }
 }
 
-/** 逐个三角形推离手臂、坐板之后，各顶点一起移动 */
+/** 逐个三角形推离手臂、腿、坐板之后，各顶点一起移动 */
 @compute @workgroup_size(GROUP_SIZE)
 fn applyFaces(@builtin(global_invocation_id) id: vec3u) {
   if (id.x < params.vertexCount) { x[id.x] += vec4f(collect(id.x, FIXED), 0.0); }

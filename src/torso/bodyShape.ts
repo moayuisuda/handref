@@ -106,6 +106,17 @@ export const bodyParts = perFigure((figure): BodyParts => {
   };
 });
 
+/** 人台给穿在上面的布让出的地方，由那件衣服决定。求解器与显示的人台共用 */
+export interface ClothRoom {
+  /** 肘窝里、裤腿的膝窝里，前臂贴着躯干、两腿相贴处的缝的单侧宽度（米）；0 为没有缝 */
+  crevice: number;
+  /** 膝、小腿、脚背贴地时离地留出的高度（米），压在下面的布都要放得下 */
+  underfoot: number;
+  /** 布套在每条腿上（裤腿），屈膝时膝窝里总夹着布，要给它留缝。其他衣服的膝窝里没有布，大腿和小腿照实贴紧，不留缝 */
+  legged: boolean;
+}
+const NO_ROOM: ClothRoom = { crevice: 0, underfoot: 0, legged: false };
+
 /**
  * 肘窝、膝窝里的缝：上臂、前臂（大腿、小腿）夹角的中分面两侧各让出 width，从关节向开口处张开。
  * 随弯曲逐渐出现：伸直或稍弯时两段不重叠，没有缝
@@ -138,12 +149,13 @@ interface Press {
   joined: PartSet;
 }
 
+const conesOn = ({ primitives }: Figure, joints: readonly number[]) =>
+  primitives.flatMap(({ joint, shape }): { joint: number; shape: Cone }[] => (shape.kind === 'cone' && joints.includes(joint) ? [{ joint, shape }] : []));
 /** 两侧手臂上的圆台：上臂、前臂与手指。没有手臂的人台为空 */
-export const armCones = perFigure((figure): { joint: number; shape: Cone }[] => {
-  if (!figure.arms) return [];
-  const arms = SIDES.flatMap(armJoints);
-  return figure.primitives.flatMap(({ joint, shape }) => (shape.kind === 'cone' && arms.includes(joint) ? [{ joint, shape }] : []));
-});
+export const armCones = perFigure((figure) => (figure.arms ? conesOn(figure, SIDES.flatMap(armJoints)) : []));
+const legCones = perFigure((figure) => (figure.grounded ? conesOn(figure, SIDES.flatMap(legJoints)) : []));
+/** 布面不能被它们穿过的圆台：手臂，以及裙摆、袍子里的腿。裤腿套在腿上、跟着膝盖走，腿不会从中间钻出来 */
+export const limbCones = (figure: Figure, { legged }: Pick<ClothRoom, 'legged'>) => [...armCones(figure), ...(legged ? [] : legCones(figure))];
 
 /** 缝开始出现、完全张开时关节弯曲的角度（弧度） */
 const CREVICE_START = MathUtils.degToRad(50);
@@ -215,13 +227,7 @@ export class BodyShape {
   /** 各部位，供 distance 等只算其中一部分 */
   readonly parts: BodyParts;
 
-  /** figure：体型；crevice：肘窝、膝窝里，前臂贴着躯干、两腿相贴处的缝的单侧宽度（米），由要夹在里面的布料决定；0 为没有缝。
-   *  underfoot：膝、小腿、脚背贴地时离地留出的高度（米），压在下面的布都要放得下 */
-  constructor(
-    private readonly figure: Figure,
-    readonly crevice = 0,
-    readonly underfoot = 2 * crevice,
-  ) {
+  constructor(private readonly figure: Figure, readonly room = NO_ROOM) {
     this.parts = bodyParts(figure);
     this.crevices = createCrevices(figure);
     this.shins = partsOf(figure, (p) => baseName(p.joint) === 'knee' || baseName(p.joint) === 'ankle');
@@ -253,7 +259,7 @@ export class BodyShape {
       }
     }
     primitives.forEach((p, i) => toWorld(this.figure, frames, p.joint, p.center, center).toArray(this.centers, i * 3));
-    if (this.crevice > 0) for (const c of this.crevices) this.openCrevice(c, frames);
+    if (this.room.crevice > 0) for (const c of this.crevices) if (!c.leg || this.room.legged) this.openCrevice(c, frames);
     return this;
   }
 
@@ -288,7 +294,7 @@ export class BodyShape {
     const flexion = Math.PI - upper.angleTo(fore);
     // 小腿贴向大腿时，膝窝里的裤管折回，夹层由两层增加到四层。
     const fold = c.leg ? MathUtils.smoothstep(flexion, KNEE_FOLD_START, KNEE_FOLD_FULL) : 0;
-    c.width = this.crevice * MathUtils.smoothstep(flexion, CREVICE_START, CREVICE_FULL) * (1 + fold);
+    c.width = this.room.crevice * MathUtils.smoothstep(flexion, CREVICE_START, CREVICE_FULL) * (1 + fold);
     c.across.subVectors(upper, fore).normalize();
     c.into.addVectors(upper, fore).normalize();
   }
@@ -307,7 +313,7 @@ export class BodyShape {
         const covered = 1 - MathUtils.smoothstep(below, 0.8, 1);
         if (!covered) continue;
         this.leaveCrevice(c, below < 0 ? 1 : -1, covered, posed, i);
-        posed[i + 1] += Math.max(this.underfoot + INSET - posed[i + 1], 0) * covered;
+        posed[i + 1] += Math.max(this.room.underfoot + INSET - posed[i + 1], 0) * covered;
       }
     }
   }
@@ -377,11 +383,11 @@ export class BodyShape {
   }
 
   /**
-   * 手臂的圆台在这一次 setPose 前后的位置与半径，每个 16 个数：前两端、后两端，各为球心与半径。没有手臂的人台为空。
+   * 手臂、腿的圆台（limbCones）在这一次 setPose 前后的位置与半径，每个 16 个数：前两端、后两端，各为球心与半径。
    * 弯起的手臂收进肘窝里那条缝的宽度：布夹在缝里，按原来的粗细推会和缝相争
    */
   sweptLimbs(): Float32Array<ArrayBuffer> {
-    const { figure, crevices, last, pose } = this, limbs = armCones(figure);
+    const { figure, crevices, last, pose } = this, limbs = limbCones(figure, this.room);
     const out = new Float32Array(limbs.length * 16);
     limbs.forEach(({ joint, shape: { a, b, r1, r2 } }, i) => {
       const slot = crevices.find(({ root, bend, end }) => [root, bend, end].includes(joint))!.width;
@@ -455,14 +461,15 @@ export class BodyShape {
 
   private combine(x: number, y: number, z: number, mask: PartSet): number {
     let d = this.union(mask);
-    if (this.crevice === 0) return d;
+    const { crevice, underfoot } = this.room;
+    if (crevice === 0) return d;
     // 膝、脚背贴地时，两面之间仍要容得下布。只裁去碰撞体伸向地面的余量，不抬高整个人台。
-    if (this.figure.grounded) d = Math.max(d, this.underfoot - y);
+    if (this.figure.grounded) d = Math.max(d, underfoot - y);
     for (const { one, other, joined } of this.parts.presses) {
       if (!meets(mask, one) || !meets(mask, other)) continue;
       // 离两者一样远的面是正中间，两侧各让出 crevice
       const apart = Math.abs(nearest(common(mask, one)) - nearest(common(mask, other))) / 2;
-      d = Math.max(d, Math.min(this.crevice - apart, nearest(common(mask, joined))));
+      d = Math.max(d, Math.min(crevice - apart, nearest(common(mask, joined))));
     }
     for (const c of this.crevices) {
       if (!c.width || !meets(mask, c.proximal) || !meets(mask, c.distal)) continue;

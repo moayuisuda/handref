@@ -20,7 +20,7 @@ it.each(BAKED_DRESSES)('$name 预先算好的布形与现在的版型、面料�
     expect(furthest(stood.positions, standing)).toBeLessThan(1e-3);
     const wind = defaultWind(options.kind), blown = wind.speed > 0;
     for (const preset of presets) {
-      // 放回人台继续模拟半秒，停稳的只会再垂一点，吹着风的随风摆，都不该被弹开
+      // 放回人台继续模拟半秒，停稳的只会再垂一点（堆在膝前的布角能塌下两三厘米），吹着风的随风摆，都不该被弹开
       const baked = (await bakedPose(options, { preset, wind }))!;
       expect(baked.settled).toBe(true);
       expect(await cloth.restore({ pattern: cloth.pattern, ...baked })).toBe(true);
@@ -28,7 +28,7 @@ it.each(BAKED_DRESSES)('$name 预先算好的布形与现在的版型、面料�
       expect(selfCrossings(baked.particles, cloth.mesh.index), preset).toEqual([]);
       // 还原后布是静止的，没有风时用感觉不到的微风唤醒
       for (let f = 0; f < 30; f++) await cloth.step(new Vector3(0, -9.8, 0), 1 / 60, blown ? wind : { ...wind, speed: 1e-6 });
-      expect(furthest(baked.particles, cloth.positions), preset).toBeLessThan(blown ? 0.15 : 0.015);
+      expect(furthest(baked.particles, cloth.positions), preset).toBeLessThan(blown ? 0.15 : 0.03);
     }
   } finally {
     cloth.dispose();

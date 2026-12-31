@@ -3,6 +3,7 @@ import { Buttonholes } from '../../src/garment/Buttonholes';
 import { ClothSurface } from '../../src/garment/ClothSurface';
 import { ClothSimulation } from '../../src/garment/ClothSimulation';
 import type { GarmentMesh } from '../../src/garment/pattern';
+import { BodyShape } from '../../src/torso/bodyShape';
 import { SIDES, limbName, torsoJoint } from '../../src/torso/skeleton';
 
 /** 网格的开口：只属于一个三角形的边连成的环，每个环给出顶点 */
@@ -47,13 +48,15 @@ export function perforatedIndex(surface: ClothSurface, holes: Buttonholes): Uint
   return holes.index.map((v) => v < vertex.length ? vertex[v] : base + v - vertex.length);
 }
 
+/** 显示的布面只按碰得到的部位推离人台，远处部位的平滑合并会让整个人台的表面再鼓出一点（米） */
+const BLENDED = 2e-4;
 /**
  * 显示的网格上进入人台的顶点数。人台取布料碰撞用的形体：
  * 肘窝里、手臂贴着躯干的地方让出了一条缝给夹在中间的布，布在缝里不算穿进去
  */
 export function inside({ body, surface: { positions: x } }: ClothSimulation, hidden: (v: number) => boolean = () => false): number {
   let n = 0;
-  for (let i = 0; i < x.length; i += 3) if (body.distance(x[i], x[i + 1], x[i + 2]) < 0 && !hidden(i / 3)) n++;
+  for (let i = 0; i < x.length; i += 3) if (body.distance(x[i], x[i + 1], x[i + 2]) < -BLENDED && !hidden(i / 3)) n++;
   return n;
 }
 
@@ -119,6 +122,20 @@ export function piercedLegs({ pose: { p }, positions: x, body }: ClothSimulation
     }
   }
   return n;
+}
+
+/** 离地这么高以内是堆在脚边的裙摆（米） */
+const HEAPED = 0.05;
+/** 布面（各顶点与各边中点）陷进人台最深多少（米）。人台不给布让出缝隙：夹进膝窝里的也算陷进去。堆在脚边的不算 */
+export function deepestSink({ positions: x, pose, mesh: { figure } }: ClothSimulation, index: Uint32Array): number {
+  const body = new BodyShape(figure).setPose(pose);
+  let deepest = 0;
+  for (let i = 0; i < index.length; i++) {
+    const a = index[i] * 3, b = index[i % 3 === 2 ? i - 2 : i + 1] * 3;
+    if (Math.min(x[a + 1], x[b + 1]) < HEAPED) continue;
+    deepest = Math.max(deepest, -body.distance(x[a], x[a + 1], x[a + 2]), -body.distance((x[a] + x[b]) / 2, (x[a + 1] + x[b + 1]) / 2, (x[a + 2] + x[b + 2]) / 2));
+  }
+  return deepest;
 }
 
 /** 熨出的折痕里，两侧仍折过 90° 以上、折向也对的记为 1，反向对折记为 -1，其余为 0。 */

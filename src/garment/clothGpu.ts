@@ -32,8 +32,8 @@ const PROGRAMS = [
   {
     code: common + support + motion,
     kernels: {
-      holdFabric: ['params', 'x', 'previous', 'grip'],
-      pullFabric: ['params', 'x', 'velocity', 'grip'],
+      holdFabric: ['params', 'x', 'previous', 'plane', 'sweep', 'grip'],
+      pullFabric: ['params', 'x', 'velocity', 'plane', 'sweep', 'grip'],
       integrate: ['params', 'x', 'previous', 'velocity', 'anchor', 'carried', 'push', 'substep'],
       constrain: ['params', 'x', 'previous', 'anchor', 'carried', 'anchorNormal', 'slide', 'plane', 'sweep', 'substep'],
       updateVelocity: ['params', 'x', 'previous', 'velocity'],

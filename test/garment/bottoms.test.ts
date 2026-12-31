@@ -26,7 +26,7 @@ describe('下装的布料模拟', () => {
       expect(creaseTurn(cloth, hip.y - 0.18, hip.y - 0.08, 1), '臀下裤线突折').toBeLessThan(Math.PI / 4);
       const source = await loadTestForm('legs');
       const legs = new PosedForm(source, figure);
-      legs.update(new BodyShape(figure, cloth.body.crevice), cloth.pose);
+      legs.update(new BodyShape(figure, cloth.body.room), cloth.pose);
       // 在绑定姿态选取臀部下缘，避免把弯腿后挡在前面的脚跟也当成臀部。
       const seat = (p: Vector3) => p.y > hip.y - 0.1 && p.y < hip.y && p.z < hip.z - 0.05;
       const covered = coverageAlong(cloth.surface, new Vector3(0, 0, -1));

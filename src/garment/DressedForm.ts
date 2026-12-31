@@ -180,8 +180,8 @@ export class DressedForm {
   }
 
   /** 换一件衣服 */
-  wear({ crevice, underfoot, index, parts, uv, joints, weights, lineIds, sheet, trims }: DressedGarment): void {
-    this.body = new BodyShape(this.bound.figure, crevice, underfoot);
+  wear({ room, index, parts, uv, joints, weights, lineIds, sheet, trims }: DressedGarment): void {
+    this.body = new BodyShape(this.bound.figure, room);
     for (const mesh of [this.collar, this.buttons, this.shanks]) {
       if (!mesh) continue;
       mesh.removeFromParent();

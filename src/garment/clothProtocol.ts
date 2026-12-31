@@ -1,4 +1,5 @@
 import { TORSO_JOINT_COUNT, type TorsoFrames } from '../torso/skeleton';
+import type { ClothRoom } from '../torso/bodyShape';
 import type { UpperFigure } from '../torso/figures';
 import { garmentSpec, type FabricTuning, type GarmentKind, type ShirtFit } from './garments';
 import type { CutSheet } from './cut';
@@ -43,10 +44,8 @@ export const FABRIC_ID = BUTTON_ID + 1;
 
 /** 显示一件衣服所需的、穿着期间不变的数据：网格（顶点为裁片顶点，缝线两侧的 UV 各自独立，之后是前片交叠的边、皮带的顶点）、裁片图与不参与模拟的部件 */
 export interface DressedGarment {
-  /** 夹层单侧留给布料的空间（米），人台蒙皮与求解器共用。 */
-  crevice: number;
-  /** 贴地的腿下面留给布料的高度（米），同样共用 */
-  underfoot: number;
+  /** 人台给布让出的地方，人台蒙皮与求解器共用 */
+  room: ClothRoom;
   index: Uint32Array;
   parts: GarmentPart[];
   uv: Float32Array;

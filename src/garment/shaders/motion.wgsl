@@ -28,15 +28,30 @@ struct Grip {
 }
 @group(0) @binding(15) var<storage, read_write> grip: Grip;
 
-// 模拟手指捏布的压强（Pa）。牵引力上限为 μPA，除以布片质量 ρA 后面积消去。
-const GRIP_PRESSURE = 3000.0;
+// 手最多给布多大的加速度（米/秒²），各种面料一样。布绷紧后手跟不过去；再大就会把布扯长、大腿从布里顶出来，再小厚大衣跟不上手
+const GRIP_ACCELERATION = 3500.0;
 
 fn limited(dv: vec3f, limit: f32) -> vec3f {
   return dv * min(1.0, limit / max(1e-9, length(dv)));
 }
 
+// 手指隔着布按在身体上时只能沿着身体拖，去掉朝身体里去的部分。指针划到腿的另一侧时，不去掉就会把布往腿里拽：
+// 抓着的几个点各自从腿的两边滑开，布绷在腿的两侧，腿从它们之间露出来，松手后也被摩擦卡住
+fn alongBody(offset: vec3f) -> vec3f {
+  var out = vec3f(0.0);
+  for (var i = 0u; i < u32(grip.count); i++) {
+    let v = u32(grip.points[i].x);
+    let gap = dot(plane[v].xyz, x[v].xyz) + plane[v].w - params.thickness;
+    if (sweep[v].w > 0.0 && gap < gripTravel(params)) { out += plane[v].xyz * grip.points[i].y; }
+  }
+  let size = length(out);
+  if (size < 1e-6) { return offset; }
+  let n = out / size;
+  return offset - n * min(0.0, dot(offset, n));
+}
+
 fn gripStep(center: vec3f) -> vec3f {
-  let offset = (grip.goal - center) * (1.0 - exp(-100.0 * params.h));
+  let offset = alongBody(grip.goal - center) * (1.0 - exp(-100.0 * params.h));
   let limit = min(gripTravel(params), params.gripTravelLimit);
   return limited(offset, limit);
 }
@@ -76,7 +91,7 @@ fn pullFabric() {
   // 抓住命中点所在的整小片布，给它共同的速度增量，保留各点之间的相对运动。
   // 每步不越过半个层间距，也不超出碰撞预测范围。靠近固定缝线时只带动自由点。
   let delta = gripStep(center);
-  let limit = GRIP_PRESSURE * params.friction * params.h / params.density;
+  let limit = GRIP_ACCELERATION * params.h;
   let dv = limited(delta / params.h - motion, limit);
   grip.applied = vec4f(dv, limit);
   for (var i = 0u; i < u32(grip.count); i++) {

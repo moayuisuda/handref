@@ -1,9 +1,9 @@
 import { Vector3 } from 'three';
 import { TORSO_AXIS_Z } from './charts';
-import { BodyShape, armCones } from '../torso/bodyShape';
+import { BodyShape, limbCones } from '../torso/bodyShape';
 import { vertexNormals } from '../math/normals';
 import { directlyClear } from '../torso/approach';
-import { PELVIS, TORSO_JOINT_COUNT, TORSO_CHILD, copyFrames, createFrames, interpolateFrames, torsoForwardKinematics, type TorsoFrames } from '../torso/skeleton';
+import { PELVIS, TORSO_JOINT_COUNT, baseName, TORSO_CHILD, copyFrames, createFrames, interpolateFrames, torsoForwardKinematics, type TorsoFrames } from '../torso/skeleton';
 import { createTorsoPose, torsoPoseFromAngles } from '../torso/joints';
 import { standInFront } from '../torso/stool';
 import { SKIRT_STRETCH, smoothSkirt } from './skirtDrape';
@@ -97,12 +97,12 @@ export class ClothSimulation {
     const pinned = openNeck
       ? mesh.pinned.map((fixed, i) => fixed && positions[3 * i + 2] < TORSO_AXIS_Z && Math.abs(positions[3 * i]) <= cell ? 1 : 0)
       : mesh.pinned;
-    this.solver = new ClothSolver(gpu, { ...mesh, collarStart: garment.positions.length / 3, pinned, fabric, open, grounded: mesh.figure.grounded, limbs: armCones(mesh.figure).length, layers: mesh.layers, backstop: this.guards.depth });
+    const legged = isLegged(mesh);
+    this.solver = new ClothSolver(gpu, { ...mesh, collarStart: garment.positions.length / 3, pinned, fabric, open, grounded: mesh.figure.grounded, limbs: limbCones(mesh.figure, { legged }).length, legged, layers: mesh.layers, backstop: this.guards.depth });
     this.wind = new Wind(fabric.density, mesh.positions.length);
     this.next = createFrames(mesh.figure);
-    const { crevice, underfoot } = this.solver;
-    this.body = new BodyShape(mesh.figure, crevice, underfoot).setPose(pattern);
-    this.shown = new BodyShape(mesh.figure, crevice, underfoot).setPose(pattern);
+    this.body = new BodyShape(mesh.figure, this.solver.room).setPose(pattern);
+    this.shown = new BodyShape(mesh.figure, this.solver.room).setPose(pattern);
     this.skin = new LinearBlendSkin(pattern, mesh.joints, mesh.weights).setPose(pattern);
     this.bodice = this.solver.positions.subarray(0, garment.positions.length);
     this.surface = new ClothSurface(garment, fabric.thickness);
@@ -387,6 +387,9 @@ interface Guards {
   /** 袖头滑动的方向（小臂指向肘），其余各点为 0 */
   slide: Float32Array;
 }
+
+/** 布跟着膝盖走的是裤腿；裙子、袍子只挂在腰胯上 */
+const isLegged = ({ joints, weights }: GarmentMesh): boolean => joints.some((joint, k) => weights[k] > 0 && baseName(joint) === 'knee');
 
 /**
  * 一般的点不能陷进人台太深。袖头是扣好的一圈，比手小：人台没有手，所以限制它只能从原来的位置往肘滑，

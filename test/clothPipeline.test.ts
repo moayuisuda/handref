@@ -64,10 +64,10 @@ describe('显卡上的人台距离场', () => {
     // 全身人台的姿势由上身、下身两个预设相加：手肘、膝窝同时弯起
     const anglesOf = (id: string) => id.split('+').map(torsoAnglesById).reduce((a, b) => a.map((v, i) => v + b[i]));
     const frames = (id: string) => torsoForwardKinematics(torsoPoseFromAngles(id === 'stand' ? stand : anglesOf(id), createTorsoPose()), createFrames(figure));
-    const crevice = 0.005, underfoot = 0.012, from = frames('stand'), to = frames(pose);
-    const field = new BodyField(figure, crevice, underfoot);
-    field.move(new BodyShape(figure, crevice, underfoot).setPose(from).setPose(to), 0);
-    const ends = [new BodyShape(figure, crevice, underfoot).setPose(from), new BodyShape(figure, crevice, underfoot).setPose(to)];
+    const room = { crevice: 0.005, underfoot: 0.012, legged: kind === 'trousers' }, from = frames('stand'), to = frames(pose);
+    const field = new BodyField(figure, room);
+    field.move(new BodyShape(figure, room).setPose(from).setPose(to), 0);
+    const ends = [from, to].map((pose) => new BodyShape(figure, room).setPose(pose));
     // 在关节周围的格点上取样：缝、平滑合并都在那里
     const points: number[] = [], expected: number[] = [];
     ends.forEach((shape, end) => shape.pose.p.forEach((p) => {
