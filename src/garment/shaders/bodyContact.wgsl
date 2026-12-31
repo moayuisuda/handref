@@ -7,7 +7,8 @@
 @group(0) @binding(3) var<storage, read_write> carried: array<vec4f>;
 /** 各点本帧接触的人台部位，空集表示没有接触：细分布面时沿用同一组部位 */
 @group(0) @binding(4) var<storage, read_write> touched: array<PartSet>;
-/** 切平面：外法线与偏移，离人台的距离 = normal·x + w + (1 − t)·normal·sweep，t 为子步在一帧中的位置 */
+/** 切平面，每点两份（后一份从 vertexCount 起）：夹在大腿和小腿、上臂和前臂之间的布两侧各有一个接触，别处只用第一份。
+ *  外法线与偏移，离人台的距离 = normal·x + w + (1 − t)·normal·sweep，t 为子步在一帧中的位置 */
 @group(0) @binding(5) var<storage, read_write> plane: array<vec4f>;
 /** 那里的人台表面在一帧内的位移，w 为会不会碰到 */
 @group(0) @binding(6) var<storage, read_write> sweep: array<vec4f>;
@@ -29,6 +30,7 @@ fn findBody(@builtin(global_invocation_id) id: vec3u) {
   let p = x[i].xyz;
   touched[i] = PartSet();
   sweep[i] = vec4f(0.0);
+  sweep[i + params.vertexCount] = vec4f(0.0);
   if (x[i].w > 0.0) { touchBody(i, p); }
   if (params.floor == 0.0) { lead(i, p); }
 }
@@ -36,19 +38,32 @@ fn findBody(@builtin(global_invocation_id) id: vec3u) {
 fn touchBody(i: u32, p: vec3f) {
   let around = nearby(END, p, params.thickness + REACH);
   if (isEmpty(around)) { return; }
-  let part = closestPart(around);
+  let k = foldAt(END, p, around);
+  if (k == NO_FOLD) { touchSide(i, 0u, p, around, PartSet()); return; }
+  let distal = body.folds[k].distal;
+  touchSide(i, 0u, p, around & ~distal, distal);
+  touchSide(i, 1u, p, around & distal, ~distal);
+}
+
+/** 布点与一侧形体（own）的接触，每侧各随自己的骨骼移动。other：相对的另一侧，整个人台一起算时为空集 */
+fn touchSide(i: u32, side: u32, p: vec3f, own: PartSet, other: PartSet) {
+  measure(END, p, own);
+  let part = closestPart(own);
   // 没有动的部位不经过坐标变换，免得舍入误差当成移动
   var start = p;
   if (body.primitives[part].moved > 0.0) { start = carry(p, body.primitives[part].joint, START, END); }
+  opposite = PartSet();
   let mask = nearby(END, start, params.thickness + REACH);
-  if (isEmpty(mask)) { return; }
-  let d = combine(END, start, mask);
-  let own = max(length(velocity[i].xyz) * params.h * params.substeps, body.grip);
-  if (d - params.thickness > moved(mask) + own + params.distance + params.slack) { return; }
+  if (!meets(mask, own)) { return; }
+  opposite = other;
+  let d = bodyDistance(END, start, mask);
+  let travel = max(length(velocity[i].xyz) * params.h * params.substeps, body.grip);
+  if (d - params.thickness > moved(mask) + travel + params.distance + params.slack) { return; }
   let n = bodyNormal(END, start, mask);
-  touched[i] = mask;
-  plane[i] = vec4f(n, d - dot(n, start));
-  sweep[i] = vec4f(start - p, 1.0);
+  let o = i + side * params.vertexCount;
+  touched[i] |= mask;
+  plane[o] = vec4f(n, d - dot(n, start));
+  sweep[o] = vec4f(start - p, 1.0);
 }
 
 fn moved(mask: PartSet) -> f32 {
@@ -61,7 +76,9 @@ fn moved(mask: PartSet) -> f32 {
 // （contactSolve.wgsl）。裙子的锚点在腰上，抬腿时不随腿动，不补的话膝盖推过来时布被限在原地，腿从布里穿过去
 fn lead(i: u32, p: vec3f) {
   var led = carried[i].xyz * params.substeps;
-  if (sweep[i].w > 0.0) { led += plane[i].xyz * max(0.0, dot(sweep[i].xyz - led, plane[i].xyz)); }
+  for (var o = i; o < 2u * params.vertexCount; o += params.vertexCount) {
+    if (sweep[o].w > 0.0) { led += plane[o].xyz * max(0.0, dot(sweep[o].xyz - led, plane[o].xyz)); }
+  }
   carried[i] = vec4f(supportLead(p, led) / params.substeps, 0.0);
 }
 

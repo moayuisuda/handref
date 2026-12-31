@@ -115,8 +115,6 @@ export interface ClothInput extends ClothPattern {
   grounded: boolean;
   /** 人台手臂、腿上的圆台个数（BodyShape.sweptLimbs）：布面也不能被它们穿过 */
   limbs: number;
-  /** 裤腿套在每条腿上（ClothRoom.legged） */
-  legged: boolean;
   /** 身前叠着几层布（GarmentMesh.layers） */
   layers?: number;
   open: ReadonlySet<number>;
@@ -210,7 +208,7 @@ export class ClothSolver {
     private readonly gpu: ClothGpu,
     input: ClothInput,
   ) {
-    const { positions, index, fabric, leash, grounded, limbs, legged, layers = 1, backstop } = input;
+    const { positions, index, fabric, leash, grounded, limbs, layers = 1, backstop } = input;
     this.device = gpu.device;
     this.collarStart = input.collarStart;
     this.count = positions.length / 3;
@@ -236,7 +234,6 @@ export class ClothSolver {
     this.room = {
       crevice: this.selfDistance / 2 + fabric.thickness,
       underfoot: 2 * fabric.thickness + (2 * layers - 1) * this.selfDistance,
-      legged,
     };
     this.field = new BodyField(input.figure, this.room);
     this.inverseMass = vertexInverseMass(input, fabric.density, input.collarStart);
@@ -726,8 +723,8 @@ export class ClothSolver {
       led: this.buffer(perVertex),
       moves: this.buffer(perVertex * 2),
       searched: this.buffer(perVertex),
-      plane: this.buffer(perVertex),
-      sweep: this.buffer(perVertex),
+      plane: this.buffer(2 * perVertex),
+      sweep: this.buffer(2 * perVertex),
       body: this.buffer(this.field.data.byteLength),
       touched: this.buffer(count * 8),
       faces: this.buffer(faces),

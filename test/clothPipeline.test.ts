@@ -34,7 +34,15 @@ describe('显卡上的人台距离场', () => {
         let p = points[id.x];
         var all = PartSet();
         for (var k = 0u; k < body.count; k++) { all[k / 32u] |= 1u << (k % 32u); }
-        points[id.x].w = bodyDistance(u32(p.w), p.xyz, all);
+        let pose = u32(p.w);
+        measure(pose, p.xyz, all);
+        let k = foldAt(pose, p.xyz, all);
+        if (k != NO_FOLD) { opposite = body.folds[k].distal; }
+        points[id.x].w = bodyDistance(pose, p.xyz, all);
+        if (k != NO_FOLD) {
+          opposite = ~opposite;
+          points[id.x].w = min(points[id.x].w, bodyDistance(pose, p.xyz, all));
+        }
       }`;
     const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code }) } });
     const buffer = (data: ArrayBuffer, usage: number) => {
@@ -59,16 +67,16 @@ describe('显卡上的人台距离场', () => {
     return new Float32Array(readback.getMappedRange().slice(0)).filter((_, i) => i % 4 === 3);
   }
 
-  it.each([['trousers', 'squat'], ['trousers', 'seiza'], ['shirt', 'akimbo'], ['daxiushan', 'akimbo+squat']] as const)('与 CPU 的人台一致，含关节的缝和帧初、帧末的姿态（%s %s）', async (kind, pose) => {
+  it.each([['trousers', 'squat'], ['trousers', 'seiza'], ['shirt', 'akimbo'], ['daxiushan', 'akimbo+squat']] as const)('与 CPU 的人台一致，含弯起的关节两侧和帧初、帧末的姿态（%s %s）', async (kind, pose) => {
     const { figure, stand } = meshOf(kind);
     // 全身人台的姿势由上身、下身两个预设相加：手肘、膝窝同时弯起
     const anglesOf = (id: string) => id.split('+').map(torsoAnglesById).reduce((a, b) => a.map((v, i) => v + b[i]));
     const frames = (id: string) => torsoForwardKinematics(torsoPoseFromAngles(id === 'stand' ? stand : anglesOf(id), createTorsoPose()), createFrames(figure));
-    const room = { crevice: 0.005, underfoot: 0.012, legged: kind === 'trousers' }, from = frames('stand'), to = frames(pose);
+    const room = { crevice: 0.005, underfoot: 0.012 }, from = frames('stand'), to = frames(pose);
     const field = new BodyField(figure, room);
     field.move(new BodyShape(figure, room).setPose(from).setPose(to), 0);
     const ends = [from, to].map((pose) => new BodyShape(figure, room).setPose(pose));
-    // 在关节周围的格点上取样：缝、平滑合并都在那里
+    // 在关节周围的格点上取样：两侧压平、平滑合并都在那里
     const points: number[] = [], expected: number[] = [];
     ends.forEach((shape, end) => shape.pose.p.forEach((p) => {
       for (let i = 0; i < 125; i++) {

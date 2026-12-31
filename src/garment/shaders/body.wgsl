@@ -17,38 +17,39 @@ struct Primitive {
 /** 若干个基本形的集合（torso/partSet.ts），每个占一位：x 为前 32 个，y 为其余的 */
 alias PartSet = vec2u;
 struct Press { one: PartSet, other: PartSet, joined: PartSet }
-/** leg：膝窝为 1，肘窝为 0 */
-struct Crevice { proximal: PartSet, distal: PartSet, length: f32, leg: u32 }
-/** 一条缝在某一姿态下的位置：w 为单侧宽度 */
-struct Slot { at: vec4f, across: vec4f, into: vec4f }
+struct Fold { proximal: PartSet, distal: PartSet }
+/** 弯起的关节在某一姿态下：w 为 1 时两段相对；into 为两段夹角的平分方向 */
+struct Hinge { at: vec4f, into: vec4f }
 struct Pose {
   /** 当前姿态到静止姿态的刚体变换，每个关节三行 */
   joints: array<array<vec4f, 3>, JOINTS>,
-  slots: array<Slot, 4>,
+  hinges: array<Hinge, 4>,
 }
 struct Body {
   count: u32,
   crevice: f32,
-  /** 小腿和脚 */
-  shins: PartSet,
   /** 抓取时为手的动作预留的行程（米） */
   grip: f32,
   /** 贴地时离地留出的高度（米） */
   underfoot: f32,
-  /** 全身人台最多：两条前臂、两腿之间；两侧的肘窝、膝窝。用不到的为空集 */
+  /** 全身人台最多：两条前臂、两腿之间；两侧的手肘、膝盖。用不到的为空集 */
   presses: array<Press, 3>,
-  crevices: array<Crevice, 4>,
+  folds: array<Fold, 4>,
   primitives: array<Primitive, MAX_PARTS>,
   /** 帧初、帧末的姿态 */
   poses: array<Pose, 2>,
 }
 @group(0) @binding(7) var<storage, read> body: Body;
 
-/** 筛选附近基本形的范围（米）：两侧的面相距这么远时，缝不影响离得近的一侧 */
+/** 筛选附近基本形的范围（米）：两侧的面相距这么远时，另一侧不影响离得近的一侧 */
 const REACH = 0.04;
+
+const NO_FOLD = 0xffffffffu;
 
 /** 各基本形到当前点的距离，combine 从这里取 */
 var<private> parts: array<f32, MAX_PARTS>;
+/** 只量一侧时，另一侧的各基本形（BodyShape.surface）；空集表示量整个人台 */
+var<private> opposite: PartSet;
 
 fn isEmpty(some: PartSet) -> bool { return (some.x | some.y) == 0u; }
 fn meets(a: PartSet, b: PartSet) -> bool { return !isEmpty(a & b); }
@@ -153,6 +154,13 @@ fn unionOf(mask: PartSet) -> f32 {
 
 fn combine(pose: u32, p: vec3f, mask: PartSet) -> f32 {
   var d = unionOf(mask);
+  if (meets(mask, opposite)) {
+    // 与 bodyShape.ts 的 sides、pressedDistance 相同
+    let own = unionOf(mask & ~opposite);
+    let other = unionOf(mask & opposite);
+    let fillet = d - min(own, other);
+    d = max(own + fillet, min(-other - fillet, (own - other) / 2.0 + body.crevice));
+  }
   if (params.floor == 0.0) { d = max(d, body.underfoot - p.y); }
   for (var i = 0u; i < 3u; i++) {
     let press = body.presses[i];
@@ -160,31 +168,32 @@ fn combine(pose: u32, p: vec3f, mask: PartSet) -> f32 {
     let apart = abs(nearest(mask & press.one) - nearest(mask & press.other)) / 2.0;
     d = max(d, min(body.crevice - apart, nearest(mask & press.joined)));
   }
-  for (var i = 0u; i < 4u; i++) {
-    let crevice = body.crevices[i];
-    let slot = body.poses[pose].slots[i];
-    let width = slot.at.w;
-    if (width == 0.0 || !meets(mask, crevice.proximal) || !meets(mask, crevice.distal)) { continue; }
-    let offset = p - slot.at.xyz;
-    let into = dot(offset, slot.into.xyz);
-    if (into <= 0.0) { continue; }
-    let straight = max(d, min(width, into) - abs(dot(offset, slot.across.xyz)));
-    let blend = select(0.0, smoothstep(0.5, 0.85, into / crevice.length), crevice.leg == 1u);
-    if (blend > 0.0) {
-      let thigh = unionOf(mask & ~body.shins);
-      let shin = unionOf(mask & body.shins);
-      let side = min(thigh, shin);
-      d = mix(straight, max(d, max(side, width + (side - max(thigh, shin)) / 2.0)), blend);
-    } else { d = straight; }
-  }
   return d;
 }
 
-fn bodyDistance(pose: u32, p: vec3f, mask: PartSet) -> f32 {
+/** 点在哪个弯起的关节的两段之间，都不在时为 NO_FOLD。同时在两条腿附近时取近的一处 */
+fn foldAt(pose: u32, p: vec3f, mask: PartSet) -> u32 {
+  var best = NO_FOLD;
+  var least = 1e9;
+  for (var k = 0u; k < 4u; k++) {
+    let fold = body.folds[k];
+    let hinge = body.poses[pose].hinges[k];
+    if (hinge.at.w == 0.0 || !meets(mask, fold.proximal) || !meets(mask, fold.distal) || dot(p - hinge.at.xyz, hinge.into.xyz) <= 0.0) { continue; }
+    let reach = max(nearest(mask & fold.proximal), nearest(mask & fold.distal));
+    if (reach < least) { best = k; least = reach; }
+  }
+  return best;
+}
+
+fn measure(pose: u32, p: vec3f, mask: PartSet) {
   for (var left = mask; !isEmpty(left); left = dropFirst(left)) {
     let k = firstPart(left);
     parts[k] = primitiveDistance(pose, k, p);
   }
+}
+
+fn bodyDistance(pose: u32, p: vec3f, mask: PartSet) -> f32 {
+  measure(pose, p, mask);
   return combine(pose, p, mask);
 }
 

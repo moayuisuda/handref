@@ -41,8 +41,10 @@ fn alongBody(offset: vec3f) -> vec3f {
   var out = vec3f(0.0);
   for (var i = 0u; i < u32(grip.count); i++) {
     let v = u32(grip.points[i].x);
-    let gap = dot(plane[v].xyz, x[v].xyz) + plane[v].w - params.thickness;
-    if (sweep[v].w > 0.0 && gap < gripTravel(params)) { out += plane[v].xyz * grip.points[i].y; }
+    for (var o = v; o < 2u * params.vertexCount; o += params.vertexCount) {
+      let gap = dot(plane[o].xyz, x[v].xyz) + plane[o].w - params.thickness;
+      if (sweep[o].w > 0.0 && gap < gripTravel(params)) { out += plane[o].xyz * grip.points[i].y; }
+    }
   }
   let size = length(out);
   if (size < 1e-6) { return offset; }
@@ -163,11 +165,19 @@ fn constrain(@builtin(global_invocation_id) id: vec3u) {
   p += s * max(0.0, -dot(p - a.xyz, s));
   let t = f32(substep.x) / params.substeps;
   p = supported(p, previous[i].xyz, t);
-  if (sweep[i].w > 0.0) {
-    let m = plane[i].xyz;
-    let depth = params.thickness - (dot(m, p) + plane[i].w + (1.0 - t) * dot(m, sweep[i].xyz));
-    if (depth > 0.0) { p = rest(p, previous[i].xyz, m, depth, sweep[i].xyz / params.substeps); }
+  // 两侧都碰到时取平均，布停在正中间
+  var pushed = vec3f(0.0);
+  var sides = 0.0;
+  for (var o = i; o < 2u * params.vertexCount; o += params.vertexCount) {
+    if (sweep[o].w == 0.0) { continue; }
+    let m = plane[o].xyz;
+    let depth = params.thickness - (dot(m, p) + plane[o].w + (1.0 - t) * dot(m, sweep[o].xyz));
+    if (depth > 0.0) {
+      pushed += rest(p, previous[i].xyz, m, depth, sweep[o].xyz / params.substeps);
+      sides += 1.0;
+    }
   }
+  if (sides > 0.0) { p = pushed / sides; }
   x[i] = vec4f(p, x[i].w);
 }
 

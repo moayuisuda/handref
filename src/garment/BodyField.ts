@@ -5,11 +5,11 @@ import { MAX_PARTS, toWords } from '../torso/partSet';
 import { TORSO_JOINT_COUNT } from '../torso/skeleton';
 
 /** 以 4 字节为单位，与 body.wgsl 的 Body 逐项对应 */
-const PRESS = 6, CREVICE = 6, PRIMITIVE = 20, SLOT = 12;
-const MAX_PRESSES = 3, MAX_CREVICES = 4;
-const PRESSES = 6, CREVICES = PRESSES + MAX_PRESSES * PRESS, PRIMITIVES = CREVICES + MAX_CREVICES * CREVICE;
+const PRESS = 6, FOLD = 4, PRIMITIVE = 20, HINGE = 8;
+const MAX_PRESSES = 3, MAX_FOLDS = 4;
+const PRESSES = 4, FOLDS = PRESSES + MAX_PRESSES * PRESS, PRIMITIVES = FOLDS + MAX_FOLDS * FOLD + 2;
 const POSES = PRIMITIVES + MAX_PARTS * PRIMITIVE;
-const POSE = TORSO_JOINT_COUNT * 12 + MAX_CREVICES * SLOT;
+const POSE = TORSO_JOINT_COUNT * 12 + MAX_FOLDS * HINGE;
 /** 没有平切的基本形：切面远在外面 */
 const NO_CUT = 1e9;
 
@@ -22,18 +22,12 @@ export class BodyField {
 
   constructor(figure: Figure, room: ClothRoom) {
     this.shape = new BodyShape(figure, room);
-    const { floats, words, shape: { parts, shins, crevices } } = this;
+    const { floats, words, shape: { parts, folds } } = this;
     words[0] = figure.primitives.length;
     floats[1] = room.crevice;
-    words.set(toWords(shins), 2);
-    floats[5] = room.underfoot;
+    floats[3] = room.underfoot;
     parts.presses.forEach(({ one, other, joined }, i) => words.set([one, other, joined].flatMap(toWords), PRESSES + PRESS * i));
-    crevices.forEach(({ leg, proximal, distal, length }, i) => {
-      const o = CREVICES + CREVICE * i;
-      words.set([proximal, distal].flatMap(toWords), o);
-      floats[o + 4] = length;
-      words[o + 5] = Number(leg);
-    });
+    folds.forEach(({ proximal, distal }, i) => words.set([proximal, distal].flatMap(toWords), FOLDS + FOLD * i));
     figure.primitives.forEach((primitive, i) => {
       const { shape, center, radius, blend, joint } = primitive, cut = solidCut(primitive);
       const o = PRIMITIVES + i * PRIMITIVE;
@@ -47,7 +41,7 @@ export class BodyField {
   /** 人台这一帧从上一次 setPose 的姿态走到当前姿态。grip：抓取时为手的动作预留的行程（米） */
   move(body: BodyShape, grip: number): void {
     const { floats, shape } = this;
-    floats[4] = grip;
+    floats[2] = grip;
     body.motion.forEach((moved, i) => (floats[PRIMITIVES + i * PRIMITIVE + 19] = moved));
     [body.last, body.pose].forEach((frames, s) => {
       shape.setPose(frames);
@@ -58,9 +52,9 @@ export class BodyField {
           floats[o + 3] = shape.toRest[j * 12 + 9 + r];
         }
       }
-      for (const { at, across, into, width } of shape.crevices) {
-        floats.set([...at, width, ...across, 0, ...into, 0], o);
-        o += SLOT;
+      for (const { at, into, closed } of shape.folds) {
+        floats.set([...at, Number(closed), ...into, 0], o);
+        o += HINGE;
       }
     });
   }
