@@ -28,6 +28,9 @@ const BLOWN_FRAMES = 150;
 /** 布形对应的人台离目标姿势不超过这么远算摆好了（米） */
 const ARRIVED = 0.002;
 
+/** 用户在等什么。dressing：衣服，画面里还没有主体；posing：选的姿势，画面停在原来的样子 */
+export type Waiting = 'dressing' | 'posing';
+
 /** 决定褶子形状的全部选择：哪件衣服、版型（及由它们得到的规格）、面料参数 */
 interface Outfit extends DressOptions {
   spec: GarmentSpec;
@@ -150,9 +153,10 @@ export class GarmentController {
     });
   }
 
-  /** 衣服还在准备、画面上没有可以显示的（重新穿上同一件时旧的还在，不算） */
-  get preparing(): boolean {
-    return this.dressing && !this.model.dressed;
+  /** 重新穿上同一件时旧的还在画面上，不算等待 */
+  get waiting(): Waiting | null {
+    if (this.dressing && !this.model.dressed) return 'dressing';
+    return this.recalls ? 'posing' : null;
   }
 
   /** 正在换成以前算过的样子，或还在查有没有算过，画面停住 */

@@ -113,6 +113,7 @@ export const ja: Messages = {
     redress: '布を掛け直す',
     pose: 'ポーズ',
     dressing: '衣服を準備しています…',
+    posing: 'ポーズを準備しています…',
     unavailable: {
       worker: '布のシミュレーションを開始できないか、処理が中断されました。再試行してください。',
       insecure: 'WebGPU には安全な接続が必要です。HTTPS で handref.top を開いてください。',

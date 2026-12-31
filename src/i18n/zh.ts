@@ -114,6 +114,7 @@ export const zh = {
     redress: '重铺',
     pose: '姿势',
     dressing: '正在准备衣服…',
+    posing: '正在准备动作…',
     unavailable: {
       worker: '布料计算线程启动失败或已中断，请重试。',
       insecure: 'WebGPU 需要安全连接。请用 HTTPS 打开 handref.top。',

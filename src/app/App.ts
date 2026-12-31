@@ -23,7 +23,7 @@ import type { TrackingRecorder } from '../tracking/TrackingRecorder';
 import { download } from '../ui/controls';
 import { PoseHandles } from '../ui/PoseHandles';
 import { WebcamPreview } from '../ui/WebcamPreview';
-import { GarmentController } from './GarmentController';
+import { GarmentController, type Waiting } from './GarmentController';
 import { HandsController } from './HandsController';
 import { HAND_VIEWS, TORSO_VIEWS } from './views';
 
@@ -62,6 +62,7 @@ export class App {
   /** 刚开启摄像头、还没检测到手：检测到时把视角对准摄像头所在方向 */
   private aimAtWebcam = false;
   private toolbarFraction = 0;
+  private waiting: Waiting | null | undefined;
   private lastTime = performance.now();
 
   constructor(
@@ -72,6 +73,8 @@ export class App {
     private readonly onCameraError: (failure: CameraFailure | null) => void,
     /** 记录最近的手部识别结果，供导出重放（网址带 ?record 时才有） */
     private readonly recorder: TrackingRecorder | null,
+    /** 开始、结束等待时调用，据此显示加载提示 */
+    private readonly onWaiting: (waiting: Waiting | null) => void,
   ) {
     this.renderer = new WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -343,8 +346,8 @@ export class App {
     this.lastTime = now;
 
     this.subjectController.update(dt);
-    // 打开页面、第一次切到人台或换一件时，画面里还没有主体
-    this.container.classList.toggle('loading', this.showsGarment && this.garment.preparing);
+    const waiting = this.showsGarment ? this.garment.waiting : null;
+    if (waiting !== this.waiting) this.onWaiting(this.waiting = waiting);
     const s = this.store.get();
     const category = shownCategory(s);
     if (category && s.garment[category].presetId && !this.rig.manual && this.garment.framingMoved) {

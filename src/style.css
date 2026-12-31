@@ -90,7 +90,7 @@ body {
   text-underline-offset: 4px;
 }
 
-/* 画面中央的加载提示：viewport 带 loading 时显示（写在 index.html 里，脚本还没下载完就有；之后由 App 决定） */
+/* 画面中央的加载提示：viewport 带 loading 时显示（写在 index.html 里，脚本还没下载完就有；之后由 main.ts 决定） */
 #loading {
   position: absolute;
   inset: 0;
@@ -110,6 +110,11 @@ body {
 #loading::before {
   width: 28px;
   height: 28px;
+}
+
+/* 选姿势通常 0.2 秒内就切过去，等得久了才提示，否则每次切换都会闪一下 */
+#viewport.posing #loading {
+  animation-delay: 0.4s;
 }
 
 #viewport.switching #loading {

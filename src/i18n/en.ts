@@ -113,6 +113,7 @@ export const en: Messages = {
     redress: 'Redrape',
     pose: 'Pose',
     dressing: 'Preparing the garment…',
+    posing: 'Preparing the pose…',
     unavailable: {
       worker: 'The cloth worker failed to start or stopped responding. Please retry.',
       insecure: 'WebGPU needs a secure connection. Open handref.top over HTTPS.',

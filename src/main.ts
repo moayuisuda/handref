@@ -2,6 +2,7 @@ import { countLaunch } from '../desktop/launch';
 import { watchForUpdates } from '../desktop/updates';
 import { SubjectModels } from './app/SubjectModels';
 import { App, type CameraFailure } from './app/App';
+import type { Waiting } from './app/GarmentController';
 import { FreezeTimer } from './app/FreezeTimer';
 import { createErrorReport, watchUncaughtErrors } from './core/errorReport';
 import { TrackingRecorder } from './tracking/TrackingRecorder';
@@ -57,6 +58,8 @@ let requested: Scene | null = null;
 let failure: Error | null = null;
 let reloadRequired = false;
 let slow: number | undefined;
+/** 主体已经选好、画面还没跟上。渲染开始前与 index.html 里一样显示加载提示 */
+let waiting: Waiting | null = 'dressing';
 const message = h('span');
 const retry = button(store, tr((m) => m.app.retry), () => {
   if (reloadRequired) location.reload();
@@ -67,9 +70,11 @@ function showStatus() {
   const s = store.get();
   const m = MESSAGES[s.locale];
   const hands = (requested ?? s).subject === 'hands';
-  message.textContent = failure ? m.app.loadFailed(errorText(failure, m)) : hands ? m.app.loading : m.garment.dressing;
+  message.textContent = failure ? m.app.loadFailed(errorText(failure, m)) : hands ? m.app.loading : m.garment[(!requested && waiting) || 'dressing'];
   loading.classList.toggle('failed', !!failure);
   viewport.classList.toggle('switching', !!requested);
+  viewport.classList.toggle('loading', !!waiting);
+  viewport.classList.toggle('posing', !requested && waiting === 'posing');
   if (panel) panel.inert = !!requested;
 }
 
@@ -135,7 +140,10 @@ function start() {
   };
   // 网址带 ?record 时记录追踪数据并显示导出按钮（复现追踪问题用）
   const recorder = entry.searchParams.has('record') ? new TrackingRecorder() : null;
-  const app = new App(viewport, store, models, showError, recorder);
+  const app = new App(viewport, store, models, showError, recorder, (next) => {
+    waiting = next;
+    showStatus();
+  });
 
   const toolbar = createToolbar(
     store,
