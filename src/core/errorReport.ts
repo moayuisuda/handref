@@ -1,6 +1,20 @@
 /** 错误日志的接口（functions/api/errors.js）。安装包从本地文件打开，所以用完整地址。首页启动脚本也发到这里。 */
 const ENDPOINT = 'https://handref.top/api/errors';
 
+let hiddenAt = NaN;
+let shownAt = NaN;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = performance.now();
+  else shownAt = performance.now();
+});
+
+/** 页面最近有没有切到后台。系统可能在后台收回显卡 */
+export function describeVisibility(): string {
+  const ago = (time: number) => `${Math.round((performance.now() - time) / 1000)} s`;
+  if (document.hidden) return `hidden for ${ago(hiddenAt)}`;
+  return Number.isNaN(shownAt) ? 'never hidden' : `back for ${ago(shownAt)}`;
+}
+
 /** 主线程能否拿到显卡。与布料线程的报错对照，可以区分浏览器不支持、线程里不支持和显卡被禁用。 */
 async function describeWebGpu(): Promise<string> {
   if (!window.isSecureContext) return 'insecure context';

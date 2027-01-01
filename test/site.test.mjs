@@ -111,20 +111,25 @@ it('首页入口失败无需主程序即可重试，入口成功后停止监听�
     createElement: () => ({}),
     getElementById: id => id === 'boot' && ({
       parentElement: { classList: { toggle: (_, on) => { failed = on; } } },
-      replaceChildren: (_, control) => { button = control; },
+      appendChild: (control) => { button = control; },
     }),
   };
   runInNewContext(guard, {
-    window, document, navigator: { sendBeacon }, location: { reload: () => reloads++ },
+    window, document, navigator: { sendBeacon, onLine: true }, location: { origin: 'https://handref.top', reload: () => reloads++ },
+    performance: { getEntriesByName: () => [{ responseStatus: 404 }] },
     setTimeout: callback => (timer = callback), clearTimeout: () => { timer = null; },
   });
   timer();
   expect(failed).toBe(false);
+  // 插件往页面里注入的脚本出错，页面照常等待
+  events.get('error')({ target: window, message: 'Script error.', filename: 'https://handref.top/', lineno: 1 });
+  expect(failed).toBe(false);
+  expect(sendBeacon).not.toHaveBeenCalled();
   events.get('error')({ target: { src: '/assets/index.js', matches: selector => selector.includes('script[type="module"]') } });
   expect(failed).toBe(true);
   const [endpoint, report] = sendBeacon.mock.calls[0];
   expect(bundle).toContain(endpoint); // 与主程序上报到同一个地址
-  expect(JSON.parse(report)).toEqual({ source: 'startup', message: 'Failed to load /assets/index.js' });
+  expect(JSON.parse(report)).toEqual({ source: 'startup', message: 'Failed to load /assets/index.js (status 404)', version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
   expect(button.textContent).toBe('重新加载');
   button.onclick();
   expect(reloads).toBe(1);
@@ -175,12 +180,12 @@ it.each(['截断', '校验和错误'])('摄像头缓存%s时只重取坏文件�
   expect(entries.get(url).equals(original)).toBe(true);
 });
 
-it('缓存与重取的文件都损坏时只重取一次，不写入损坏内容', async () => {
+it('缓存与重取的文件都损坏时，重试后报错，不写入损坏内容', async () => {
   const { entries, cache, fetch, url, corrupt } = cameraCache();
   entries.set(url, corrupt);
-  fetch.mockResolvedValueOnce(new Response(corrupt));
+  fetch.mockImplementation(async () => new Response(corrupt));
   await expect(downloadMediaPipe(() => {})).rejects.toThrow();
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual([url, url, url]);
   expect(entries.has(url)).toBe(false);
   expect(cache.put).not.toHaveBeenCalled();
   expect(entries.size).toBe(2);

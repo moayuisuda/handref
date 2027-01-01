@@ -36,6 +36,9 @@ interface Outfit extends DressOptions {
   spec: GarmentSpec;
 }
 
+/** 毫秒。这么短的时间里又丢一次，多半是这台设备算不动，不再自动重来，由用户决定要不要重试 */
+const LOSS_INTERVAL = 60_000;
+
 /**
  * 褶皱：穿着衣服的人台（上半身、下半身或全身），正对前方。姿态只由状态中的关节角度生成（预设、微调写的是同一份），每帧平滑逼近；
  * 布料在 Worker 中模拟（见 ClothClient），上装先随骨骼走，下装与腿同步显示。
@@ -58,6 +61,8 @@ export class GarmentController {
   private worn: Outfit | null = null;
   /** 状态中选定、还没穿上的衣服，与离穿上还有多久（秒） */
   private pending: { outfit: Outfit; delay: number } | null = null;
+  /** 上次丢失显卡的时刻 */
+  private lostAt = -Infinity;
   /** 正在穿衣服，第一帧就绪前保留旧画面。 */
   private dressing = false;
   private drapeMesh: DressedGarment | null = null;
@@ -85,14 +90,20 @@ export class GarmentController {
   private stopped = false;
 
   /**
-   * figure：一开始的人台；forms：取已加载的蒙皮人台网格；onFailure：报告布料错误，成功时清除。
+   * figure：一开始的人台；forms：取已加载的蒙皮人台网格；onFailure：报告布料错误，成功时清除。onLost：显卡丢失的详情，供上报。
    * onRecalled：选的姿势查完缓存（见 recalls），画面开始变。cut：人台已经处在选的姿势，否则从站姿摆过去
    */
-  constructor(figure: Figure, forms: (name: FormName) => SkinnedForm, canvas: HTMLCanvasElement, camera: PerspectiveCamera, private readonly store: Store<AppState>, onFailure: (failure: ClothFailure | null) => void, private readonly onRecalled: (cut: boolean) => void) {
+  constructor(figure: Figure, forms: (name: FormName) => SkinnedForm, canvas: HTMLCanvasElement, camera: PerspectiveCamera, private readonly store: Store<AppState>, onFailure: (failure: ClothFailure | null) => void, onLost: (detail: string) => void, private readonly onRecalled: (cut: boolean) => void) {
     this.model = new DressedForm(figure, forms);
     this.frames = createFrames(figure);
     this.goal = createFrames(figure);
     this.drag = new ClothDrag(canvas, camera, this.model);
+    const fail = (failure: ClothFailure) => {
+      this.drapeMesh = null;
+      this.dressing = false;
+      this.model.undress();
+      onFailure(failure);
+    };
     this.cloth = new ClothClient({
       grab: (dt) => {
         const grab = this.drag.sample(dt);
@@ -143,13 +154,16 @@ export class GarmentController {
         this.model.update(this.frames, 0, this.goal.stool);
       },
       stepped: (frame, immediate) => this.showStep(frame, immediate),
-      unavailable: (failure) => {
-        this.drapeMesh = null;
-        this.dressing = false;
-        this.model.undress();
-        onFailure(failure);
+      unavailable: fail,
+      lost: (detail) => {
+        const now = performance.now();
+        const repeated = now - this.lostAt < LOSS_INTERVAL;
+        this.lostAt = now;
+        const { subject, garment } = this.store.get();
+        onLost(`${detail}; pose: ${subject === 'hands' ? 'none' : garment[subject].presetId ?? 'tuned'}`);
+        if (repeated) fail({ reason: 'simulation', detail: `Device lost again: ${detail}` });
+        else this.retry();
       },
-      lost: () => this.retry(),
     });
   }
 

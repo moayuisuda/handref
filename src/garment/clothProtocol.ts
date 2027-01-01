@@ -126,8 +126,8 @@ export type ClothResponse =
   /** 换成指定布形后的样子；网格不同、没有预先算好的时 frame 为 null */
   | { type: 'restored'; id: number; frame: DressedFrame | null }
   | { type: 'unavailable'; id: number; failure: ClothFailure }
-  /** 显卡设备丢失（驱动重启、系统休眠），要重新穿上 */
-  | { type: 'lost' };
+  /** 显卡设备丢失（驱动重启、系统休眠），要重新穿上。detail：浏览器给的原因，当时在算什么、算了多久 */
+  | { type: 'lost'; detail: string };
 
 /** 数组 → 骨骼位姿，写入 out */
 export function readPose({ q, p, stool, board, fixedSeat }: PoseArrays, out: TorsoFrames): TorsoFrames {

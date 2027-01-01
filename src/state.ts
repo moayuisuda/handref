@@ -187,6 +187,13 @@ export function createInitialState(locale: Locale): AppState {
   };
 }
 
+/** 状态只由普通对象、数组和基本类型组成。不用 structuredClone：安卓上不少自带浏览器的内核还没有 */
+function snapshot<V>(value: V): V {
+  if (Array.isArray(value)) return value.map(snapshot) as V;
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)])) as V;
+}
+
 /** 极简状态容器：update 内直接修改草稿，之后通知订阅者（附带修改前的快照便于比较） */
 export class Store<T extends object> {
   private readonly listeners = new Set<(state: T, prev: T) => void>();
@@ -198,7 +205,7 @@ export class Store<T extends object> {
   }
 
   update(mutate: (draft: T) => void): void {
-    const prev = structuredClone(this.state);
+    const prev = snapshot(this.state);
     mutate(this.state);
     this.listeners.forEach((fn) => fn(this.state, prev));
   }

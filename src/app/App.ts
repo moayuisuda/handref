@@ -75,6 +75,8 @@ export class App {
     private readonly recorder: TrackingRecorder | null,
     /** 开始、结束等待时调用，据此显示加载提示 */
     private readonly onWaiting: (waiting: Waiting | null) => void,
+    /** 布料计算时丢失显卡，只用于上报，衣服会自动重新穿上 */
+    private readonly onGpuLost: (detail: string) => void,
   ) {
     this.renderer = new WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -145,7 +147,7 @@ export class App {
       const figure = figureWorn(s, shownCategory(s)!);
       this.garmentController = new GarmentController(figure, (name) => this.models.form(name), this.renderer.domElement, this.rig.camera, this.store, (failure) => {
         if (failure || this.store.get().garment.failure) this.store.update((s) => (s.garment.failure = failure));
-      }, (cut) => {
+      }, this.onGpuLost, (cut) => {
         if (this.showsGarment) this.reframeForm(cut);
       });
       this.scene.add(this.garmentController.model.root);

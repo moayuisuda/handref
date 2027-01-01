@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { apk } from './desktop/version.ts';
 import { languages, LOCALES } from './src/i18n/locales.ts';
@@ -6,25 +7,27 @@ import { trackingAssets } from './scripts/trackingAssets.ts';
 import type { Plugin } from 'vite';
 import { configDefaults, defineConfig } from 'vitest/config';
 
-/** public/ 下各文件的字节数（键为站点内路径，如 models/hand-right.glb） */
-function publicFileSizes(dir: string): Record<string, number> {
+/** public/ 下各文件的字节数和内容哈希（键为站点内路径，如 models/hand-right.glb） */
+function listPublicFiles(dir: string): Record<string, { size: number; hash: string }> {
   const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   return Object.fromEntries(
     files.map((entry) => {
       const path = join(entry.parentPath, entry.name);
-      return [relative(dir, path).split(sep).join('/'), statSync(path).size];
+      const bytes = readFileSync(path);
+      const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 8);
+      return [relative(dir, path).split(sep).join('/'), { size: bytes.length, hash }];
     }),
   );
 }
 
 /**
- * 把 public/ 的文件清单写进代码，下载进度据此计算：服务器压缩传输时响应里没有原始大小。
+ * 把 public/ 的文件清单写进代码，下载地址和进度据此计算：服务器压缩传输时响应里没有原始大小。
  * 清单在读配置时生成，开发时 public/ 有变动就重启服务，否则新加的模型会被当成不存在。
  */
 function publicFiles(): Plugin {
   return {
     name: 'public-files',
-    config: () => ({ define: { __PUBLIC_FILE_SIZES__: JSON.stringify(publicFileSizes('public')) } }),
+    config: () => ({ define: { __PUBLIC_FILES__: JSON.stringify(listPublicFiles('public')) } }),
     configureServer(server) {
       const inside = server.config.publicDir + '/';
       server.watcher.on('all', (event, path) => {
@@ -72,11 +75,12 @@ function pageLanguage(): Plugin {
 }
 
 /**
- * 说明页的安卓下载地址带版本号。若各版共用一个地址，代理续传时不核对文件是否换过，
+ * 把版本号写进页面。首页启动脚本报错时要用。说明页的安卓下载地址也带版本号：
+ * 若各版共用一个地址，代理续传时不核对文件是否换过，
  * 发布前没下完的旧包会接上新包的内容，安装时报没有签名。
  */
-function apkLink(): Plugin {
-  return { name: 'apk-link', transformIndexHtml: (html) => html.replace('%APK_URL%', apk(version)) };
+function versionedPages(): Plugin {
+  return { name: 'versioned-pages', transformIndexHtml: (html) => html.replace('%APK_URL%', apk(version)).replace('%APP_VERSION%', version) };
 }
 
 // Pages 按请求路径应用缓存规则。只给本次构建实际生成的静态资源长缓存，
@@ -103,10 +107,12 @@ function assetHeaders(): Plugin {
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
   worker: { plugins: () => [compactWgsl()] },
-  plugins: [publicFiles(), trackingAssets(), pageLanguage(), apkLink(), assetHeaders()],
+  plugins: [publicFiles(), trackingAssets(), pageLanguage(), versionedPages(), assetHeaders()],
   // 构建的页面：工具与说明页（bench 等开发工具页不参与构建）
   build: {
     sourcemap: false,
+    // 手部不需要 WebGPU，旧手机也能用，语法按它们的内核转换
+    target: ['chrome80', 'safari15'],
     rolldownOptions: {
       input: localizedPages,
       output: {

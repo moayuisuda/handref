@@ -4,7 +4,7 @@ import { SubjectModels } from './app/SubjectModels';
 import { App, type CameraFailure } from './app/App';
 import type { Waiting } from './app/GarmentController';
 import { FreezeTimer } from './app/FreezeTimer';
-import { createErrorReport, watchUncaughtErrors } from './core/errorReport';
+import { createErrorReport, describeVisibility, watchUncaughtErrors } from './core/errorReport';
 import { TrackingRecorder } from './tracking/TrackingRecorder';
 import { languages, MESSAGES, applyLocale, errorText, initialLocale, tr, type LocalizedText } from './i18n';
 import { migrateStoredData } from './migrate';
@@ -87,7 +87,8 @@ watch(store, (s) => {
 });
 store.subscribe((s, prev) => { if (s.locale !== prev.locale) showStatus(); });
 mountTopBar(store, document.querySelector<HTMLElement>('.top-bar')!, (subject) => void choose({ subject }));
-loading.replaceChildren(message, retry);
+loading.textContent = '';
+loading.append(message, retry);
 window.dispatchEvent(new Event('handref:ready'));
 void choose({ subject: initial });
 if (window.handrefVersion) {
@@ -143,7 +144,7 @@ function start() {
   const app = new App(viewport, store, models, showError, recorder, (next) => {
     waiting = next;
     showStatus();
-  });
+  }, (detail) => report('garment lost', `${detail}; page: ${describeVisibility()}`));
 
   const toolbar = createToolbar(
     store,

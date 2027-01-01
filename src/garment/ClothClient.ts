@@ -9,8 +9,8 @@ export interface ClothListener {
   dressed(garment: DressedGarment, frame: DressedFrame, restored?: DressedFrame): void;
   stepped(frame: DressedFrame | null, immediate: boolean): void;
   unavailable(failure: ClothFailure): void;
-  /** 显卡设备丢失，衣服要重新穿上 */
-  lost(): void;
+  /** 显卡设备丢失，衣服要重新穿上。detail 供上报 */
+  lost(detail: string): void;
 }
 
 /**
@@ -48,10 +48,19 @@ export class ClothClient {
     return worker;
   }
 
-  /** 脚本或通信失败时废弃整个线程。下次穿衣时创建新线程，旧消息不得结束新请求。 */
-  private failed(detail: string): void {
+  /**
+   * 废弃整个线程，下次穿衣时创建新的，旧消息不得结束新请求。
+   * 显卡出错也要换：系统的显卡进程退出后，Safari 的旧线程再也申请不到显卡，新线程可以。
+   */
+  private discard(): void {
     this.worker?.terminate();
     this.worker = null;
+    this.standing = null;
+    this.pending = this.inFlight = null;
+  }
+
+  /** 脚本或通信失败 */
+  private failed(detail: string): void {
     this.receive({ type: 'unavailable', id: this.id, failure: { reason: 'worker', detail } });
   }
 
@@ -116,13 +125,13 @@ export class ClothClient {
 
   private receive(data: ClothResponse): void {
     if (data.type === 'lost') {
-      this.listener.lost();
+      this.discard();
+      this.listener.lost(data.detail);
       return;
     }
     if (data.id !== this.id) return;
     if (data.type === 'unavailable') {
-      this.standing = null;
-      this.pending = this.inFlight = null;
+      this.discard();
       this.listener.unavailable(data.failure);
     } else if (data.type === 'dressed') {
       this.standing = data.frame;

@@ -19,16 +19,29 @@
           retry.textContent = label;
           retry.onclick = () => location.reload();
           boot.parentElement.classList.toggle('failed', failed);
-          boot.replaceChildren(failed ? message + ' ' : '', retry);
+          boot.textContent = failed ? message + ' ' : '';
+          boot.appendChild(retry);
         };
         const timer = setTimeout(() => show(false), 15000);
+        let leaving = false;
+        window.addEventListener('pagehide', () => { leaving = true; });
+        // 下载失败时浏览器不说原因，把能查到的都带上：状态码（0 为没连上）、是否断网、是否正在离开页面
+        const describe = ({ target, message, filename, lineno }) => {
+          if (target === window) return `${message} ${filename}:${lineno}`;
+          const url = target.src || target.href;
+          const [entry] = performance.getEntriesByName(url);
+          const status = entry?.responseStatus ?? 'unknown';
+          return `Failed to load ${url} (status ${status}${navigator.onLine ? '' : ', offline'}${leaving ? ', leaving' : ''})`;
+        };
         const onError = (event) => {
-          if (event.target !== window && !event.target.matches?.('script[type="module"], link[rel="modulepreload"]')) return;
+          // 只管本站的脚本。浏览器和插件注入的脚本出错与能否打开无关，它们的地址是页面本身或别处
+          const own = event.target === window
+            ? event.filename.startsWith(location.origin) && /\.[jt]s\b/.test(event.filename)
+            : event.target.matches?.('script[type="module"], link[rel="modulepreload"]');
+          if (!own) return;
           clearTimeout(timer);
           // 主程序没有运行，由这里上报。旧浏览器不支持脚本语法时也走到这一步。
-          const { target } = event;
-          const message = target === window ? `${event.message} ${event.filename}:${event.lineno}` : 'Failed to load ' + (target.src || target.href);
-          navigator.sendBeacon('https://handref.top/api/errors', JSON.stringify({ source: 'startup', message }));
+          navigator.sendBeacon('https://handref.top/api/errors', JSON.stringify({ source: 'startup', message: describe(event), version: '%APP_VERSION%' }));
           if (document.readyState === 'loading') document.addEventListener('readystatechange', () => show(true), { once: true });
           else show(true);
         };

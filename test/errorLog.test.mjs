@@ -17,9 +17,9 @@ function setup() {
   return { send, rows: () => db.prepare('SELECT * FROM errors ORDER BY rowid').all() };
 }
 
-it('同一环境的同一错误合并计数，换了浏览器或应用另记一行，超长内容截断', async () => {
+it('同一环境的同一错误合并计数，换了浏览器或应用另记一行，超长内容留头尾', async () => {
   const { send, rows } = setup();
-  const report = JSON.stringify({ source: 'garment adapter', message: 'no adapter', webgl: 'Mali-G57', stack: 'x'.repeat(9000) });
+  const report = JSON.stringify({ source: 'garment adapter', message: 'no adapter', webgl: 'Mali-G57', stack: 'x'.repeat(9000) + 'reason' });
   expect(await send(report)).toBe(204);
   expect(await send(report)).toBe(204);
   await send(report, 'https://handref.top', 'Firefox');
@@ -29,6 +29,7 @@ it('同一环境的同一错误合并计数，换了浏览器或应用另记一�
   expect(rows().map(({ app, browser, count }) => [app, browser, count])).toEqual([['web', 'Chrome', 2], ['web', 'Firefox', 1], ['android', 'Chrome', 1], ['desktop', 'Chrome', 2]]);
   expect(rows()[0]).toMatchObject({ source: 'garment adapter', message: 'no adapter', webgl: 'Mali-G57', webgpu: '' });
   expect(rows()[0].stack).toHaveLength(3000);
+  expect(rows()[0].stack).toMatch(/^x+…x+reason$/);
 });
 
 it('拒绝其他网站、格式不对和过大的请求', async () => {

@@ -104,14 +104,20 @@ function garmentOf({ sheet, collar, buttons, fasteners, belt, panel, sash, seamL
   };
 }
 
+/** 正在处理、上一条处理完的消息，随设备丢失一起上报。有的系统会中止一次占用显卡太久的网页 */
+let running: { type: ClothRequest['type']; since: number } | null = null;
+let finished = 'none';
+
+const elapsed = ({ type, since }: NonNullable<typeof running>) => `${type} ${Math.round(performance.now() - since)} ms`;
+
 /** 打开显卡设备。驱动重启、系统休眠时设备会丢失，显存里的衣服也没了：通知主线程重新穿上 */
 async function openGpu(): Promise<ClothGpu> {
   const opened = await ClothGpu.open(navigator.gpu);
   gpu = opened;
-  void opened.device.lost.then(() => {
+  void opened.device.lost.then(({ reason, message }) => {
     if (gpu !== opened) return;
     gpu = simulation = null;
-    post({ type: 'lost' });
+    post({ type: 'lost', detail: `${reason} ${message}; running: ${running ? elapsed(running) : 'none'}; finished: ${finished}` });
   });
   return opened;
 }
@@ -197,7 +203,12 @@ async function handle(data: ClothRequest): Promise<void> {
 // 依次处理：一帧还在显卡上计算时，换衣服的消息排在后面
 let queue = Promise.resolve();
 self.onmessage = ({ data }: MessageEvent<ClothRequest>) => {
-  queue = queue.then(() => handle(data)).catch((error: unknown) => {
+  queue = queue.then(async () => {
+    running = { type: data.type, since: performance.now() };
+    await handle(data);
+    finished = elapsed(running);
+    running = null;
+  }).catch((error: unknown) => {
     // 显卡丢失会中断正在读取的帧，由 device.lost 通知主线程重新穿衣。
     if (error instanceof DOMException && error.name === 'AbortError') return;
     // 失败的请求也必须结束，不能让 rejected Promise 阻断之后的重试。

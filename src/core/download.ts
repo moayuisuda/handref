@@ -10,14 +10,20 @@ export interface RemoteFile {
   gzip?: boolean;
 }
 
+/** 下载失败后，每次重试前等待的毫秒数 */
+const RETRY_DELAYS = [1000, 3000];
+
 /** 内容永不改变的文件存放处（Cache Storage） */
 const IMMUTABLE_CACHE = 'handref-immutable-files';
 
-/** 站点 public/ 下的文件（path 为站点内路径），字节数在构建时记下（vite.config.ts） */
+/**
+ * 站点 public/ 下的文件（path 为站点内路径），字节数和内容哈希在构建时记下（vite.config.ts）。
+ * 地址带上哈希：文件换过之后，沿途的缓存不会再给出旧的。
+ */
 export function publicFile(path: string): RemoteFile {
-  const size = __PUBLIC_FILE_SIZES__[path];
-  if (size === undefined) throw new Error(`public/ 下没有文件：${path}`);
-  return { url: '/' + path, size };
+  const file = __PUBLIC_FILES__[path];
+  if (!file) throw new Error(`public/ 下没有文件：${path}`);
+  return { url: `/${path}?v=${file.hash}`, size: file.size };
 }
 
 /** 持久缓存只用于节省流量。拒绝站点存储或空间不足时仍走同一套下载和校验。 */
@@ -50,6 +56,24 @@ async function readFile(response: Response, { url, size, gzip }: RemoteFile, adv
   return { bytes, data: gzip ? await gunzip(bytes) : bytes };
 }
 
+/** 从网络下载。连接中断、服务器暂时出错时重试，跳过缓存重新取；没下完的那次从进度里扣掉。 */
+async function fetchFile(file: RemoteFile, cache: RequestCache, advance: (bytes: number) => void, signal?: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    let received = 0;
+    try {
+      const response = await fetch(file.url, { signal, cache: attempt ? 'reload' : cache });
+      return await readFile(response, file, (bytes) => {
+        received += bytes;
+        advance(bytes);
+      });
+    } catch (error) {
+      if (signal?.aborted || attempt === RETRY_DELAYS.length) throw error;
+      advance(-received);
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS[attempt]));
+    }
+  }
+}
+
 /**
  * 下载若干文件，onProgress 报告总进度（0~1）。
  * 进度按读到的字节数对照预先知道的大小计算：服务器压缩传输时响应里没有原始大小。
@@ -79,8 +103,7 @@ export async function downloadFiles(
         return cached.data;
       }
     }
-    const response = await fetch(url, { signal, cache: hit ? 'reload' : 'default' });
-    const { bytes, data } = await readFile(response, file, advance);
+    const { bytes, data } = await fetchFile(file, hit ? 'reload' : 'default', advance, signal);
     if (immutable) await withCache((cache) => cache.put(url, new Response(bytes)));
     return data;
   }));
