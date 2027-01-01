@@ -1,3 +1,5 @@
+import { webglRenderer } from './webglRenderer';
+
 /** 错误日志的接口（functions/api/errors.js）。安装包从本地文件打开，所以用完整地址。首页启动脚本也发到这里。 */
 const ENDPOINT = 'https://handref.top/api/errors';
 
@@ -30,17 +32,6 @@ async function describeWebGpu(): Promise<string> {
   }
 }
 
-/** 没有 WebGPU 时只能从 WebGL 得知显卡型号 */
-function describeWebGl(): string {
-  const gl = document.createElement('canvas').getContext('webgl2');
-  if (!gl) return 'webgl2 missing';
-  const info = gl.getExtension('WEBGL_debug_renderer_info');
-  const renderer = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
-  // 浏览器限制同时存在的上下文数量，用完立即归还
-  gl.getExtension('WEBGL_lose_context')?.loseContext();
-  return renderer;
-}
-
 /** Chrome 的 User-Agent 隐去了真实的系统版本和机型，要另外询问。安卓能否用 WebGPU 取决于这两项。 */
 async function describeSystem(): Promise<string> {
   const hints = await navigator.userAgentData?.getHighEntropyValues(['platformVersion', 'model']);
@@ -58,7 +49,7 @@ export function createErrorReport(scene: () => string): (source: string, error: 
     const shown = scene();
     const [webgpu, system] = await Promise.all([describeWebGpu(), describeSystem()]);
     navigator.sendBeacon(ENDPOINT, JSON.stringify({
-      source, message, stack, version: __APP_VERSION__, scene: shown, system, webgpu, webgl: describeWebGl(),
+      source, message, stack, version: __APP_VERSION__, scene: shown, system, webgpu, webgl: webglRenderer(),
     }));
   }
 

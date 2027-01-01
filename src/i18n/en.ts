@@ -52,6 +52,7 @@ export const en: Messages = {
     downloadFailed: (path, status) => `Download failed: ${path} (${status})`,
     downloadIncomplete: (path, received, total) => `Incomplete download: ${path} (${received}/${total} bytes)`,
     unsupportedDevice: "Camera tracking doesn't work on this device",
+    noWebgl: 'the browser cannot use the graphics card, so the 3D view is unavailable. On a computer, search for “acceleration” in the browser settings, turn it on, and restart the browser. On a phone, update the browser or try another one.',
   },
   subjects: { hands: 'Hands', upper: 'Tops', lower: 'Bottoms', full: 'Outfits' },
   hands: {
@@ -126,7 +127,8 @@ export const en: Messages = {
     advice: {
       ios: 'Update to iOS 26 or iPadOS 26 to see clothing. On older versions, switching browsers does not help.',
       edge: 'Browsers that come with the phone often lack support. Please use Edge.',
-      acceleration: 'Search for “hardware acceleration” in the browser settings, turn it on, and restart the browser. If it is already on, update the graphics driver.',
+      acceleration: 'The browser is not using the graphics card. Search for “acceleration” in the browser settings, turn it on, and restart the browser. If it is already on, update the graphics driver.',
+      driver: 'The browser is using the graphics card, but WebGPU cannot start on it. Update the graphics driver and the browser. If that does not help, this graphics card is not supported, so please use another computer.',
       update: 'Update the browser to the latest version. If no update is offered, this device is too old.',
       webview: 'Update Android System WebView. If no update is offered, this device is too old.',
       browser: 'Use a recent version of Chrome, Edge, or Safari, and update the graphics driver. Safari on Mac needs version 26 or later.',

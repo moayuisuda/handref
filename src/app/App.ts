@@ -13,7 +13,7 @@ import { chooseClothArchive } from '../ui/ClothArchiveDialog';
 import { FINISHES } from '../garment/garments';
 import { HandBodies } from '../hand/body';
 import type { SubjectModels } from './SubjectModels';
-import { errorText, type LocalizedText } from '../i18n';
+import { LocalizedError, errorText, type LocalizedText } from '../i18n';
 import { CameraRig, type Framing } from '../render/CameraRig';
 import { Lighting } from '../render/Lighting';
 import { Shading } from '../render/Shading';
@@ -43,6 +43,15 @@ const INITIAL_VIEW = { hands: 'back-34', upper: 'torso-34', lower: 'torso-34', f
 export interface CameraFailure {
   error: Error;
   text: LocalizedText;
+}
+
+function createRenderer(): WebGLRenderer {
+  try {
+    return new WebGLRenderer({ antialias: true });
+  } catch {
+    // three 只在浏览器不给 WebGL 时抛错，原文对用户没有用
+    throw new LocalizedError((m) => m.errors.noWebgl);
+  }
 }
 
 export class App {
@@ -78,7 +87,7 @@ export class App {
     /** 布料计算时丢失显卡，只用于上报，衣服会自动重新穿上 */
     private readonly onGpuLost: (detail: string) => void,
   ) {
-    this.renderer = new WebGLRenderer({ antialias: true });
+    this.renderer = createRenderer();
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = NeutralToneMapping;

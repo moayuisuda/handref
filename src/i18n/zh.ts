@@ -51,6 +51,7 @@ export const zh = {
     downloadFailed: (path: string, status: number) => `下载失败：${path}（${status}）`,
     downloadIncomplete: (path: string, received: number, total: number) => `下载不完整：${path}（${received}/${total} 字节）`,
     unsupportedDevice: '这台设备上摄像头识别无法正常工作',
+    noWebgl: '浏览器用不了显卡，画不出 3D 画面。电脑请在浏览器设置里搜索“加速”，打开后重启浏览器；手机请更新浏览器，或换一个浏览器。',
   },
   subjects: { hands: '手', upper: '服装·上', lower: '服装·下', full: '服装·套装' },
   hands: {
@@ -128,7 +129,8 @@ export const zh = {
     advice: {
       ios: '请升级到 iOS 26 或 iPadOS 26，升级后就能看衣服。旧系统上换别的浏览器也不行。',
       edge: '手机自带的浏览器常常不支持，请换用 Edge。',
-      acceleration: '请在浏览器设置里搜索“硬件加速”，打开后重启浏览器。已经打开的，请更新显卡驱动。',
+      acceleration: '浏览器没有用上显卡。请在浏览器设置里搜索“加速”，打开后重启浏览器。已经打开的，请更新显卡驱动。',
+      driver: '浏览器已经用上显卡，但在它上面启动不了 WebGPU。请更新显卡驱动和浏览器。还不行，就是这块显卡不支持，请换台电脑。',
       update: '请把浏览器更新到最新版。没有新版可更新，就是这台设备太旧，用不了。',
       webview: '请更新手机里的 Android System WebView。没有新版可更新，就是这台设备太旧，用不了。',
       browser: '请使用新版 Chrome、Edge 或 Safari，并更新显卡驱动。Mac 上的 Safari 需要 26 或更高版本。',

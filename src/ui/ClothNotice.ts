@@ -1,3 +1,4 @@
+import { usesRealGpu, webglRenderer } from '../core/webglRenderer';
 import type { ClothFailure } from '../garment/clothProtocol';
 import { MESSAGES, tr, type Messages } from '../i18n';
 import { shownCategory, type AppState, type Store } from '../state';
@@ -19,8 +20,9 @@ function adviceFor({ reason }: ClothFailure): Advice | null {
   // iPad 默认自称 Mac，只有它带触摸屏。iOS 的浏览器都用系统的内核，换哪个都一样；
   // 26 起才有 WebGPU，能装 26 的设备显卡都支持，有了却打不开只是这一次没能启动
   if (/iPhone|iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1)) return reason === 'unsupported' ? 'ios' : 'reopen';
-  // 关了硬件加速、没装驱动时，浏览器只剩系统自带的软件显卡，不提供给 WebGPU
-  return /Windows/.test(userAgent) && reason === 'adapter' ? 'acceleration' : 'browser';
+  if (!/Windows/.test(userAgent) || reason !== 'adapter') return 'browser';
+  // 软件显卡不提供给 WebGPU，要先让浏览器用上真的显卡
+  return usesRealGpu() ? 'driver' : 'acceleration';
 }
 
 function androidAdvice(): Advice {
@@ -47,6 +49,7 @@ export function clothNotice(store: Store<AppState>, retry: () => void): HTMLElem
     const diagnostics = [
       failure.reason === 'worker' ? 'HandRef · Worker' : 'HandRef · WebGPU',
       `${failure.reason}: ${failure.detail}`,
+      `WebGL: ${webglRenderer()}`,
       `Secure context: ${window.isSecureContext}, Navigator.gpu: ${!!navigator.gpu}`,
       navigator.userAgent,
     ].join('\n');
