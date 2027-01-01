@@ -27,6 +27,8 @@ export function gridBytes(capacity: number): number {
 /** 人台的距离场（BodyField.ts 写入数据） */
 export const field = `const JOINTS = ${TORSO_JOINT_COUNT}u;\nconst MAX_PARTS = ${MAX_PARTS}u;\n` + body;
 
+const bendBindings = ['params', 'range', 'x', 'hinges', 'hingeWeight'] as const;
+
 /** 各着色器的入口与它用到的变量；绑定的编号取自着色器里的声明 */
 const PROGRAMS = [
   {
@@ -63,8 +65,8 @@ const PROGRAMS = [
       releaseButtons: ['params', 'x', 'pulls', 'substep', 'velocity'],
     },
   },
-  { code: common + weave, kernels: { solveWeave: ['range', 'x', 'elements'] } },
-  { code: common + bend, kernels: { solveBends: ['params', 'range', 'x', 'hinges', 'hingeWeight'] } },
+  { code: common + weave, kernels: { solveWeave: ['params', 'range', 'x', 'elements'] } },
+  { code: common + bend, kernels: { solveBends: bendBindings, solveElasticBends: bendBindings } },
   {
     code: common + contactGeometry + `\nconst TABLE = ${GRID_TABLE}u;\nconst SEARCH_LANES = ${SEARCH_LANES}u;\n` + contactFind,
     kernels: {

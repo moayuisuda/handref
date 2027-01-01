@@ -57,24 +57,25 @@ export class ClothSurface {
   /** 各点的蒙皮（版型姿态绑定） */
   readonly skin: SkinWeights;
   private readonly clothIndex: Uint32Array;
-  /** 薄布细分前用来补偿收缩的临时数组。充绒的基面不做外推。 */
+  /** 单层布细分前用来补偿收缩的临时数组。 */
   private readonly spread: Float32Array<ArrayBuffer> | null;
   /** 细分顶点离人台的最小距离：顶点都在外面时，边的中间仍会陷进弧面，深度与边长的平方成正比 */
   private readonly clearance: number;
 
-  constructor({ index, positions, cell, cut, panel, folds, sheet, joints, weights, fasteners }: GarmentMesh, private readonly thickness: number) {
+  constructor({ index, positions, cell, cut, panel, folds, sheet, joints, weights, fasteners, registration, lined }: GarmentMesh, private readonly thickness: number) {
     const count = positions.length / 3;
     const pressed = new Set(folds.filter(({ angle }) => angle !== 0).map(({ a, b }) => edgeKey(count, a, b)));
     // 保留两层布的实际扣合位置，避免平滑时把已压紧的扣点再次分开。
     const anchors = new Set(fasteners.flatMap(({ center, button }) => [center, button]));
+    for (const v of registration ?? []) anchors.add(v);
     const first = smoothSheet({ index, count, cut, pressed }, anchors);
     this.loop = first.loop;
-    this.folded = pressed.size ? new FoldedSurface(count, first.loop, hingesOf(index, count)) : null;
     const face = typicalEdge(cut) / 2;
     this.clearance = Math.max(CLEARANCE, face ** 2 / (8 * TIGHTEST));
-    // 充绒从平滑基面沿法线增厚。提前外推会让紧折处的基面越过相邻布层，增厚时会放大相交。
+    // 充绒的基面和有里片的面布都不能越过相邻层。直接用 Loop 凸组合，避免反向补偿把折角推出去。
     // 基面与裁片坐标使用同样的细分规则，绗线跟随布面。
-    this.spread = sheet.quilting ? null : new Float32Array(positions.length);
+    this.spread = sheet.quilting || lined ? null : new Float32Array(positions.length);
+    this.folded = pressed.size ? new FoldedSurface(count, first.loop, index, !!this.spread) : null;
     const uv = refineSurface(first.flat, cut.uv, 2, this.spread && new Float32Array(cut.uv.length));
     const second = face > SMOOTH_FACE ? smoothSheet(first.sheet, anchors) : null;
     this.finer = second && { loop: second.loop, spread: new Float32Array(first.loop.count * 3) };
@@ -233,10 +234,13 @@ export class ClothSurface {
   update(cloth: Float32Array, body: BodyShape, touching: Float64Array): void {
     const { loop, base, finer, filling, positions, index, normals } = this;
     refineSurface(loop, cloth, 3, this.spread, base);
-    // 折痕把旁边的点拉回直边，格子大时会重新陷进膝盖，要拉直之后再推离人台；格子小时陷不进去，后拉直才不会把里层推到外层外面
-    if (finer) this.folded?.constrain(cloth, base);
-    this.clearBody(body, touching);
-    if (!finer) this.folded?.constrain(cloth, base);
+    // 有里片的面布在细分时直接截断内缩，不再沿人台法线外推，避免跨过相邻布层。
+    // 单层布的粗网格需先拉直折痕再推离人台；细网格先推再拉直，以免里层翻出。
+    const gap = Math.max(0, body.room.crevice - this.thickness - this.clearance);
+    const folded = this.folded;
+    if (finer) folded?.constrain(cloth, base, gap, body, this.thickness);
+    if (!folded || folded.extrapolate) this.clearBody(body, touching);
+    if (!finer) folded?.constrain(cloth, base, gap, body, this.thickness);
     if (body.pose.board && body.pose.stool > 0) this.clearBoard(body.pose.stool);
     if (filling) this.puff(cloth, filling);
     if (finer) refineSurface(finer.loop, base, 3, finer.spread, positions);
@@ -273,18 +277,47 @@ export class ClothSurface {
 /**
  * 两片布对折后，细分的收缩补偿和人台投影都可能把一层推到另一层外面。
  * 在折回处沿用解算三角形的重心坐标；展开时逐渐恢复光顺曲面。
- * 权重取相邻面法线正向投影的四次方，平摊和折回两端的变化率都为零。折到 45° 时已减到四分之一：
- * 夹层里两层布只隔几毫米，半折处仍按光顺曲面外推就会相交。
+ * 有收缩补偿时会向外推，折到直角就必须完全停止外推。只取凸组合时，两面法线还没相背就不会折返，
+ * 保留完整的曲面插值。相背后按法线的切向分量平方衰减，完全折回时降为零。
  */
 class FoldedSurface {
   readonly smooth: Float32Array;
+  private readonly hinges: Uint32Array;
+  private readonly room: Float32Array | null;
 
-  constructor(readonly coarseCount: number, private readonly loop: Subdivision, private readonly hinges: Uint32Array) {
+  constructor(readonly coarseCount: number, private readonly loop: Subdivision, private readonly index: Uint32Array, readonly extrapolate: boolean) {
+    this.hinges = hingesOf(index, coarseCount);
+    this.room = extrapolate ? null : new Float32Array(loop.count);
     this.smooth = new Float32Array(loop.count);
   }
 
-  constrain(x: Float32Array, out: Float32Array): void {
-    const { smooth, hinges, coarseCount, loop: { start, source, count } } = this;
+  /**
+   * 接触会把三角形压扁，层间隙可能比三角形本身还宽。线性细分的四个子面相似，
+   * 内切圆半径都是原来的一半。各顶点移动不超过这个半径，子面在原平面上的投影就不会翻转
+   * （直径小于最小高）。共用的顶点和边中点取相邻各面的最小余量。
+   */
+  private measureRoom(x: Float32Array, gap: number, room: Float32Array): void {
+    const { index, loop } = this;
+    room.fill(gap);
+    for (let i = 0; i < index.length; i += 3) {
+      side(x, index[i], index[i + 1], along.p);
+      side(x, index[i], index[i + 2], along.q);
+      const perimeter = along.p.length() + along.q.length() + along.p.distanceTo(along.q);
+      const radius = perimeter > 0 ? along.normal.crossVectors(along.p, along.q).length() / (2 * perimeter) : 0;
+      if (radius >= gap) continue;
+      for (let k = 0; k < 3; k++) {
+        // 角上的子面按原顶点、出边中点、入边中点排列。
+        const corner = 4 * i + 3 * k;
+        const v = loop.index[corner], mid = loop.index[corner + 1];
+        room[v] = Math.min(room[v], radius);
+        room[mid] = Math.min(room[mid], radius);
+      }
+    }
+  }
+
+  constrain(x: Float32Array, out: Float32Array, gap: number, body: BodyShape, thickness: number): void {
+    const { smooth, hinges, room, coarseCount, loop: { start, source, count } } = this;
+    if (room) this.measureRoom(x, gap, room);
     smooth.fill(1, 0, coarseCount);
     for (let i = 0; i < hinges.length; i += 4) {
       const a = hinges[i], b = hinges[i + 1], p = hinges[i + 2], q = hinges[i + 3];
@@ -294,7 +327,8 @@ class FoldedSurface {
       const first = along.normal.crossVectors(along.p, along.q);
       const second = product.crossVectors(turn.p, along.p);
       const dot = first.dot(second);
-      const w = dot > 0 ? (dot * dot / (first.lengthSq() * second.lengthSq())) ** 2 : 0;
+      const cos2 = dot * dot / (first.lengthSq() * second.lengthSq());
+      const w = this.extrapolate ? (dot > 0 ? cos2 ** 2 : 0) : (dot >= 0 ? 1 : Math.max(0, 1 - cos2));
       for (let j = i; j < i + 4; j++) smooth[hinges[j]] = Math.min(smooth[hinges[j]], w);
     }
     // 边点由两侧共用。Loop 权重表前两项为边的端点，线性细分时各占一半。
@@ -302,7 +336,19 @@ class FoldedSurface {
       const a = v < coarseCount ? v : source[start[v]];
       const b = v < coarseCount ? v : source[start[v] + 1];
       // 两端都允许平滑时才能移动边点，否则边的中点会穿过折回的那一层。
-      const w = smooth[v] = Math.min(smooth[a], smooth[b]);
+      let w = Math.min(smooth[a], smooth[b]);
+      // 内外层共用间隙。细分和贴体投影合起来，最多把面布从求解三角形移到层间中面。
+      if (room && w > 0) {
+        const px = (x[3 * a] + x[3 * b]) / 2;
+        const py = (x[3 * a + 1] + x[3 * b + 1]) / 2;
+        const pz = (x[3 * a + 2] + x[3 * b + 2]) / 2;
+        const dx = out[3 * v] - px, dy = out[3 * v + 1] - py, dz = out[3 * v + 2] - pz;
+        const shift = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (w * shift > room[v]) w = room[v] / shift;
+        // 里片可能先接触人台，面布没有对应的接触记录。按实际位移限制内缩，避免向外推穿邻层。
+        w *= body.limitInset(px, py, pz, w * dx, w * dy, w * dz, thickness, gap);
+      }
+      smooth[v] = w;
       for (let k = 0; k < 3; k++) {
         const linear = (x[3 * a + k] + x[3 * b + k]) / 2;
         const o = v * 3 + k;

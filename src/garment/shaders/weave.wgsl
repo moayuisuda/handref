@@ -12,6 +12,7 @@ struct WeaveRange {
   count: u32,
   first: u32,
 }
+@group(0) @binding(3) var<uniform> params: Params;
 @group(0) @binding(0) var<uniform> range: WeaveRange;
 @group(0) @binding(1) var<storage, read_write> x: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> elements: array<Element>;
@@ -48,9 +49,10 @@ fn solveWeave(@builtin(global_invocation_id) id: vec3u) {
   let off = uvEntry - us * vs / z;
   let f = rhs.xy - coupling * (rhs.z / z);
   // 令某一方向的乘子为零，解另一方向。剩余力的符号决定前者受拉还是受压。
-  let trial = f / (diag + select(e.alpha.ww, e.alpha.xy, f < vec2f(0.0)));
+  let compression = vec2f(e.alpha.w, e.alpha.w * params.warpCompression);
+  let trial = f / (diag + select(compression, e.alpha.xy, f < vec2f(0.0)));
   let tension = f - off * trial.yx < vec2f(0.0);
-  let d = diag + select(e.alpha.ww, e.alpha.xy, tension);
+  let d = diag + select(compression, e.alpha.xy, tension);
   let yarn = (f * d.yx - off * f.yx) / (d.x * d.y - off * off);
   let total = vec3f(yarn, (rhs.z - dot(coupling, yarn)) / z);
   elements[k].lambdaU = total.x;

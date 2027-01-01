@@ -1,7 +1,7 @@
 import type { CutOutline } from '../garment/cut';
 import { bindPoint } from '../garment/panelMesh';
 import { buildGarment, patternId, type GarmentMesh } from '../garment/pattern';
-import { garmentSpec, sizedGarment, type GarmentKind } from '../garment/garments';
+import { garmentSpec, sizedGarment } from '../garment/garments';
 import type { ClothRecord } from '../garment/clothArchive';
 import { lowerFigure, type LegData } from '../torso/figures';
 import releasedLegs from './releasedLegs.json';
@@ -86,27 +86,23 @@ function resampleCloth(from: GarmentMesh, to: GarmentMesh, particles: Float32Arr
   return out;
 }
 
-/** 西裤的网格边长原来是这么多（米），布点多一倍 */
-const RELEASED_TROUSERS_CELL = 0.012;
-/** 那时网格的点数。转换过的存档凭它跳过，不必每次打开网页都重做一遍网格；百褶裙的点数随裙长变，做得也快，不设 */
-const RELEASED_VERTICES: Partial<Record<GarmentKind, number>> = { skirt: 5613, trousers: 6781 };
+/** 那时长裙网格的点数。转换过的存档凭它跳过，不必每次打开网页都重做一遍网格；百褶裙的点数随裙长变，做得也快，不设 */
+const RELEASED_SKIRT_VERTICES = 5613;
 
 type OldBottom = Pick<ClothRecord, 'options' | 'shape'>;
 type Sized = Pick<OldBottom['options'], 'kind' | 'pleatedLength'>;
 
 const specOf = ({ kind, pleatedLength }: Sized) => sizedGarment(garmentSpec(kind, 'regular', 'female'), pleatedLength);
 
-/** 1.3.2 及以前的下装：裁在大腿根鼓出一圈的旧人台上（releasedLegs.json），西裤的网格更密 */
+/** 1.3.2 及以前的裙子：裁在大腿根鼓出一圈的旧人台上（releasedLegs.json） */
 export function releasedBottom(options: Sized): GarmentMesh {
-  const spec = specOf(options);
-  return buildGarment(options.kind === 'trousers' ? { ...spec, cell: RELEASED_TROUSERS_CELL } : spec, lowerFigure(releasedLegs as LegData, releasedLegs.support));
+  return buildGarment(specOf(options), lowerFigure(releasedLegs as LegData, releasedLegs.support));
 }
 
-/** 下装改裁在现在的人台上：旧布形换到新网格，褶子的位置不变。返回是否有改动 */
+/** 裙子改裁在现在的人台上：旧布形换到新网格，褶子的位置不变。西裤的裁片重做过，旧存档不再转换。返回是否有改动 */
 export function recutBottom({ options, shape }: OldBottom): boolean {
-  if (!['pleated', 'skirt', 'trousers'].includes(options.kind)) return false;
-  const vertices = RELEASED_VERTICES[options.kind];
-  if (vertices && shape.particles.length !== 3 * vertices) return false;
+  if (options.kind !== 'pleated' && options.kind !== 'skirt') return false;
+  if (options.kind === 'skirt' && shape.particles.length !== 3 * RELEASED_SKIRT_VERTICES) return false;
   const from = releasedBottom(options);
   if (shape.pattern !== patternId(from)) return false;
   const to = buildGarment(specOf(options));

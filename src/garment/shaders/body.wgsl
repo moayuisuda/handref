@@ -35,6 +35,7 @@ struct Body {
   /** 全身人台最多：两条前臂、两腿之间；两侧的手肘、膝盖。用不到的为空集 */
   presses: array<Press, 3>,
   folds: array<Fold, 4>,
+  wrapped: PartSet,
   primitives: array<Primitive, MAX_PARTS>,
   /** 帧初、帧末的姿态 */
   poses: array<Pose, 2>,
@@ -166,7 +167,10 @@ fn combine(pose: u32, p: vec3f, mask: PartSet) -> f32 {
     let press = body.presses[i];
     if (!meets(mask, press.one) || !meets(mask, press.other)) { continue; }
     let apart = abs(nearest(mask & press.one) - nearest(mask & press.other)) / 2.0;
-    d = max(d, min(body.crevice - apart, nearest(mask & press.joined)));
+    let root = mask & press.joined;
+    var stop = nearest(root);
+    if (meets(press.one, body.wrapped)) { stop = unionOf(root); }
+    d = max(d, min(body.crevice - apart, stop));
   }
   return d;
 }

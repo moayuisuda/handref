@@ -119,6 +119,8 @@ export const bodyParts = perFigure((figure): BodyParts => {
 
 /** 人台给穿在上面的布让出的地方，由那件衣服决定。求解器与显示的人台共用 */
 export interface ClothRoom {
+  /** 共用根部但被布分别包裹的肢体。 */
+  wrapped?: PartSet;
   /** 身体两部分挤到一起时，每一侧给夹在中间的布最多让出多宽（米）；0 为不让 */
   crevice: number;
   /** 膝、小腿、脚背贴地时离地留出的高度（米），压在下面的布都要放得下 */
@@ -142,6 +144,9 @@ export interface Fold extends Joint {
   /** 当前姿态下：关节的位置、两段夹角的平分方向；弯到两段相对（超过直角）时 closed 为真 */
   at: Vector3;
   into: Vector3;
+  /** 分别指向关节两端的单位向量。 */
+  upper: Vector3;
+  fore: Vector3;
   closed: boolean;
 }
 
@@ -213,7 +218,13 @@ export class BodyShape {
 
   constructor(private readonly figure: Figure, readonly room = NO_ROOM) {
     this.parts = bodyParts(figure);
-    this.folds = this.parts.joints.map((joint) => ({ ...joint, at: new Vector3(), into: new Vector3(), closed: false }));
+    this.folds = this.parts.joints.map((joint) => {
+      // 包在同一层布里的各个体积随骨骼一起受压。若只分出圆台，肌肉椭球会被误算到对面。
+      const distal = meets(joint.distal, room.wrapped ?? 0)
+        ? joint.distal + partsOf(figure, (p) => p.joint === joint.bend && p.shape.kind !== 'cone')
+        : joint.distal;
+      return { ...joint, distal, at: new Vector3(), into: new Vector3(), upper: new Vector3(), fore: new Vector3(), closed: false };
+    });
     this.centers = new Float64Array(figure.primitives.length * 3);
     this.motion = new Float64Array(figure.primitives.length).fill(Infinity);
     this.before = createFrames(figure);
@@ -285,6 +296,49 @@ export class BodyShape {
     }
   }
 
+  /** 蒙皮不会压扁相贴的软组织。让关节两侧的皮肤遵守与布料相同的接触面。
+   * 两面已经重叠时不能按最近距离分侧，否则会把皮肤推向对面的肢体。 */
+  pressSkin(posed: Float32Array, weights: readonly { side: Float32Array }[], mobility: Float32Array | undefined): void {
+    const { wrapped, crevice } = this.room;
+    if (!wrapped || !mobility || !this.folds.some((fold) => fold.closed && meets(fold.distal, wrapped))) return;
+    for (let i = 0; i < posed.length; i += 3) {
+      const x = posed[i], y = posed[i + 1], z = posed[i + 2];
+      const mask = this.nearby(x, y, z, 0);
+      const fold = this.foldAt(x, y, z, mask);
+      if (!fold || !meets(fold.distal, wrapped)) continue;
+      const weight = weights[this.folds.indexOf(fold)].side[i / 3];
+      if (!weight) continue;
+      const distal = weight > 0;
+      const [one, other] = this.sides(fold, mask);
+      const own = distal ? other : one, opposite = distal ? one : other;
+      // 两层布占据中面两侧的间隙，即使裸露的皮肤还没碰到，也可能已隔着布受压。
+      if (layerDistance(own, opposite, crevice) <= Math.max(own, -INSET)) continue;
+
+      // 两段骨骼互相挤压时沿夹角平分面的法线分开。折内的距离场很扁，直接按距离值移动会留在缝中。
+      const axis = distal ? fold.fore : fold.upper;
+      slope.subVectors(axis, distal ? fold.upper : fold.fore).normalize();
+      // 最多退到自身骨轴所在的平面，避免在关节根部越过骨骼。二分只保留满足间隙的最小位移。
+      const radial = facing.set(x, y, z).sub(fold.at);
+      radial.addScaledVector(axis, -radial.dot(axis));
+      let lo = 0, hi = -radial.dot(slope);
+      if (hi <= 0) continue;
+      while (hi - lo > INSET / 4) {
+        const mid = (lo + hi) / 2;
+        this.measure(x + mid * slope.x, y + mid * slope.y, z + mid * slope.z, mask);
+        const [a, b] = this.sides(fold, mask);
+        const gap = distal ? layerDistance(b, a, crevice) : layerDistance(a, b, crevice);
+        if (gap > -INSET) lo = mid;
+        else hi = mid;
+      }
+      hi *= Math.abs(weight) * mobility[i / 3];
+      posed[i] += slope.x * hi;
+      posed[i + 1] += slope.y * hi;
+      posed[i + 2] += slope.z * hi;
+      // 受压的皮肤已经服从两层布之间的接触约束，后续贴合不能再把它向外撑回去。
+      mobility[i / 3] = 0;
+    }
+  }
+
   /**
    * 把显示网格贴到碰撞体的表面：碰撞体拟合时宁大勿小，关节处又平滑合并着鼓起，显示的表面陷在里面几毫米到一厘米多，
    * 衣服透明时看着就没挨着身体。各点沿距离场的梯度移到表面下 INSET 处，不顶到布，法线随之改为表面的法线：
@@ -292,7 +346,7 @@ export class BodyShape {
    * pieced：网格由互相插着的几块拼成（上半身），否则是一张连着的皮肤。
    * 只处理 loose 中的顶点，返回这次移动了的：没有移动的已经贴着，再走一步时不必重算
    */
-  fitSkin(posed: Float32Array, normals: Float32Array, snug: ArrayLike<number>, pieced: boolean, loose: ArrayLike<number>): number[] {
+  fitSkin(posed: Float32Array, normals: Float32Array, snug: ArrayLike<number>, pieced: boolean, loose: ArrayLike<number>, mobility?: Float32Array): number[] {
     const moved: number[] = [];
     for (let k = 0; k < loose.length; k++) {
       const v = loose[k], i = v * 3;
@@ -307,7 +361,7 @@ export class BodyShape {
       // 连着的皮肤上那是腋下、并拢的两腿，两面相对着，朝向差得多的不动，免得都往中间挤、互相穿过
       const agree = pieced ? MathUtils.smoothstep(steep, 0.3, 0.7) : MathUtils.smoothstep(facing.dot(slope), 0.6, 0.95);
       // 藏在身体里面的面不该露出来
-      const share = snug[v] * agree * (1 - MathUtils.smoothstep(depth, HIDDEN, 1.5 * HIDDEN));
+      const share = snug[v] * (mobility ? mobility[v] : 1) * agree * (1 - MathUtils.smoothstep(depth, HIDDEN, 1.5 * HIDDEN));
       if (share === 0) continue;
       const move = (share * (depth - INSET)) / (steep * steep);
       facing.lerp(slope.divideScalar(steep), share).normalize().toArray(normals, i);
@@ -381,6 +435,18 @@ export class BodyShape {
     return this.combine(x, y, z, mask);
   }
 
+  /** 在原位置到细分点的线段上截到接触面。两端用同一组形体，避免在夹层内换到另一侧。 */
+  limitInset(x: number, y: number, z: number, dx: number, dy: number, dz: number, thickness: number, reach: number): number {
+    const mask = this.nearby(x + dx, y + dy, z + dz, thickness + reach);
+    if (!mask) return 1;
+    const end = this.combine(x + dx, y + dy, z + dz, mask);
+    if (end >= thickness) return 1;
+    const start = this.distance(x, y, z, mask);
+    // 原三角形本身已经贴体时，只允许往外移，不能进一步损失布厚。
+    if (end >= start) return 1;
+    return Math.max(0, (start - thickness) / (start - end));
+  }
+
   /** 点到 mask 中各基本形的距离，记在 parts 里 */
   private measure(x: number, y: number, z: number, mask: PartSet): void {
     const { primitives } = this.figure;
@@ -439,7 +505,10 @@ export class BodyShape {
       if (!meets(mask, one) || !meets(mask, other)) continue;
       // 离两者一样远的面是正中间，两侧各让出 crevice
       const apart = Math.abs(nearest(common(mask, one)) - nearest(common(mask, other))) / 2;
-      d = Math.max(d, Math.min(crevice - apart, nearest(common(mask, joined))));
+      // 两层布在根部汇合，层间的缝须止于连续的连接面，不能切掉基本形之间的圆角。
+      const root = common(mask, joined);
+      const stop = meets(one, this.room.wrapped ?? 0) ? this.union(root) : nearest(root);
+      d = Math.max(d, Math.min(crevice - apart, stop));
     }
     return d;
   }
@@ -495,6 +564,7 @@ export class BodyShape {
 }
 
 function bendFold(fold: Fold, { p }: TorsoFrames): void {
+  const { upper, fore } = fold;
   const at = fold.at.copy(p[fold.bend]);
   upper.subVectors(p[fold.root], at).normalize();
   fore.subVectors(p[fold.end], at).normalize();
@@ -502,11 +572,14 @@ function bendFold(fold: Fold, { p }: TorsoFrames): void {
   fold.into.addVectors(upper, fore).normalize();
 }
 
+/** 以关节两侧等距的中面为界，给包覆每一侧的布留出半个夹层。 */
+const layerDistance = (own: number, other: number, give: number) => (own - other) / 2 + give;
+
 /**
  * 离 own 一侧表面的距离。皮肉碰到另一侧（other）就压平，压平的面在两侧正中间；挤得越深，越能凹下去给夹着的布让位，
  * 最多让 give。刚碰到的地方还没有凹，两侧贴紧
  */
-const pressedDistance = (own: number, other: number, give: number) => Math.max(own, Math.min(-other, (own - other) / 2 + give));
+const pressedDistance = (own: number, other: number, give: number) => Math.max(own, Math.min(-other, layerDistance(own, other, give)));
 
 /** 静止姿态下固定在骨骼上的一点，在 frames 的姿态下的位置 */
 const toWorld = ({ rest }: Figure, { p, q }: TorsoFrames, joint: number, at: Vector3, out: Vector3): Vector3 =>
@@ -547,5 +620,3 @@ function nearest(mask: PartSet): number {
 const rest = new Vector3();
 const slope = new Vector3(), facing = new Vector3();
 const center = new Vector3();
-const upper = new Vector3();
-const fore = new Vector3();

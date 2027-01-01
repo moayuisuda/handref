@@ -4,12 +4,14 @@ import type { BodyShape } from '../torso/bodyShape';
 import { SIDES, limbName, torsoJoint, type TorsoFrames } from '../torso/skeleton';
 import { LegChart, TORSO_AXIS_Z, type Field } from './charts';
 import { bisect } from '../math/bisect';
-import { ramp, type DraftCurve, type DraftPanel } from './draft';
+import { ramp, type Draft, type DraftCurve, type DraftPanel } from './draft';
+import { trouserPattern, type LegBlock } from './trouserPattern';
+import type { Facing } from './lining';
 import type { TrousersSpec } from './garments';
 import { draftWaistband, waistChart } from './waist';
 
 /**
- * 西裤的打版。外形：骨盆外加松量，合并两条从大腿根到裤脚收细的椭圆裤管；两条裤腿在人的中线处切开，切口就是前后裆弧线。
+ * 平裁西裤的初始穿着面，纸样另见 trouserPattern。外形：骨盆外加松量，合并两条从大腿根到裤脚收细的椭圆裤管；两条裤腿在人的中线处切开，切口就是前后裆弧线。
  * 每条裤腿沿侧缝、内缝分成前后片，前后片各沿裤线再分成两半：裤线是熨出的折痕，不是缝线，分开裁只是为了让网格的边正好落在折痕上。
  * 版型姿态下两腿略分开，各点的左右、上下按每条腿自己的坐标图（LegChart）画
  */
@@ -18,13 +20,8 @@ const PATH_SAMPLES = 48;
 /** 前后裆弧按缝长分配，后片包住臀部。侧缝、内缝都向前片移，前后挺缝仍在各自裤片中间。 */
 const FRONT_RISE_SHARE = 0.45;
 const FRONT_ANGLE_SHARE = 0.46;
-/** 在展平的裤片上调整腰口：前中落腰，后中起翘，侧缝保持原长（米）。 */
-const FRONT_DROP = 0.014;
-const BACK_LIFT = 0.012;
 /** 裤管与骨盆平滑合并的圆角范围（米） */
 const HIP_BLEND = 0.045;
-/** 门襟和袋布处的双层布刚度倍数 */
-const LINED_STIFFNESS = 2;
 /** 裤管上端收成扁圆的顶：高是半径的几成 */
 const THIGH_CAP = 1.5;
 /** 横裆以下过渡到完整裤管的距离，沿腿轴从髋关节量起（米） */
@@ -45,7 +42,7 @@ const FRONT_REACH = 0.3;
 /** 后袋：双嵌线的袋口，在腰线下多深、宽与高，中间比后裤线往外侧移多少（米）；上面一道省收到腰线 */
 const WELT = { depth: 0.075, width: 0.115, height: 0.011, shift: 0.022 };
 
-export function draftTrousers(spec: TrousersSpec, body: BodyShape, frames: TorsoFrames): { nodes: Map<string, Vector3>; curves: Map<string, DraftCurve>; panels: DraftPanel[] } {
+export function draftTrousers(spec: TrousersSpec, body: BodyShape, frames: TorsoFrames): Pick<Draft, 'nodes' | 'curves' | 'panels' | 'paper'> & { facings: Facing[]; weltDarts: string[] } {
   const { waist } = spec;
   const waistline = waist.top - waist.width;
   const band = waistChart(waist, body);
@@ -59,7 +56,7 @@ export function draftTrousers(spec: TrousersSpec, body: BodyShape, frames: Torso
     const chart = new LegChart((x, y, z) => Math.max(field(x, y, z), -sign * x), hip, ankle);
     return { s: side === 'right' ? 'R' : 'L', sign, chart, field, kneeAt: chart.coords(knee)[1], length: hip.distanceTo(ankle) + spec.hem };
   });
-  // 用角度标出分缝位置，椭圆截面上实际的前片宽度由展平后的弧长决定。
+  // 用角度标出分缝位置，椭圆截面上实际的前片宽度按截面弧长量取。
   const outside = (sign: number) => -sign * Math.PI * FRONT_ANGLE_SHARE;
 
   // 腰线上的节点：前后中、侧缝、裤线。裤线从裤腿正前、正后一直往上
@@ -70,17 +67,21 @@ export function draftTrousers(spec: TrousersSpec, body: BodyShape, frames: Torso
   const tops = legs.map(({ s, sign, chart }) => ({
     front: { node: `F${s}`, ...onWaist(chart, 0) },
     side: { node: `S${s}`, ...onWaist(chart, outside(sign)) },
+    dart: { node: `D${s}`, ...onWaist(chart, Math.sign(outside(sign)) * (Math.PI - WELT.shift / chart.radius(0))) },
     back: { node: `B${s}`, ...onWaist(chart, Math.PI) },
   }));
   const [R, L] = tops;
   const stops = [
     { node: 'B', angle: -Math.PI },
-    ...[R.back, R.side, R.front, { node: 'F', angle: 0 }, L.front, L.side, L.back].map(({ node, angle }) => ({ node, angle })),
+    ...[R.back, R.dart, R.side, R.front, { node: 'F', angle: 0 }, L.front, L.side, L.dart, L.back].map(({ node, angle }) => ({ node, angle })),
     { node: 'B', angle: Math.PI },
   ];
   const { nodes, curves, panel: waistband } = draftWaistband(waist, band, stops, { opening: 0, topstitch: false });
-  /** 各侧腰线上的四段：后中到裤线、裤线到侧缝、侧缝到裤线、裤线到前中（左侧的走向相反） */
-  const waistOf = { R: ['waist-0', 'waist-1', 'waist-2', 'waist-3'], L: ['waist-7', 'waist-6', 'waist-5', 'waist-4'] };
+  // 从后中沿腰头走到前中，后外片在省口两侧分别接到腰头。
+  const names = waistband.outline.slice(0, stops.length - 1).map(({ curve }) => curve);
+  const waistOf = (s: string) => {
+    return s === 'R' ? names.slice(0, names.length / 2) : names.slice(names.length / 2).reverse();
+  };
 
   const line = (name: string, chart: LegChart, path: [number, number][], from: string, to: string, fold: DraftCurve['fold'] = null) =>
     curves.set(name, { chart, path, from, to, stitch: null, lapped: false, fold });
@@ -104,11 +105,15 @@ export function draftTrousers(spec: TrousersSpec, body: BodyShape, frames: Torso
   line('rise-front', right.chart, crotch(start, fork), 'F', 'K');
   line('rise-back', right.chart, crotch(end, fork), 'B', 'K');
 
+  const seat = crotchAt(bisect((g) => right.chart.coords(crotchAt(g))[1], fork, end));
   const crease = (b: number) => spec.crease * ramp(b, CREASE_FROM, CREASE_FULL);
+  const facings: Facing[] = [];
+  const weltDarts: string[] = [];
+  const blocks: LegBlock[] = [];
   const panels: DraftPanel[] = [waistband];
   legs.forEach(({ s, sign, chart, kneeAt, length }, i) => {
     const [out, inner] = [outside(sign), -outside(sign)];
-    const { front, side, back } = tops[i];
+    const { front, side, back, dart } = tops[i];
     const corners = { front: 0, out, back: Math.PI * Math.sign(out), in: inner };
     const hem = (from: number, to: number) => straight(from, length, to, length);
     const node = (name: string, a: number) => nodes.set(name, chart.point(a, length, new Vector3()));
@@ -129,50 +134,52 @@ export function draftTrousers(spec: TrousersSpec, body: BodyShape, frames: Torso
     line(`hem-back-out-${s}`, chart, hem(corners.back, out), `HB${s}`, `HS${s}`);
     line(`hem-back-in-${s}`, chart, hem(-corners.back, inner), `HB${s}`, `HI${s}`);
 
-    const [backIn, backOut, frontOut, frontIn] = waistOf[s as 'R' | 'L'];
+    const [backIn, backToDart, dartToSide, frontOut, frontIn] = waistOf(s);
+    // 后腰省缝到双嵌线袋的上沿。纸样上的两个省口共用腰头节点，两条省边共用布面顶点。
+    const dartName = `dart-${s}`, tip = `tip-${s}`;
+    const [a, b] = chart.coords(nodes.get(dart.node)!);
+    const weltAt = back.b + WELT.depth;
+    const apex = corners.back - Math.sign(out) * WELT.shift / chart.radius(weltAt);
+    const depth = weltAt - WELT.height / 2;
+    nodes.set(tip, chart.point(apex, depth, new Vector3()));
+    weltDarts.push(dartName);
+    curves.set(dartName, {
+      chart, path: straight(a, b, apex, depth), from: dart.node, to: tip,
+      dart: true, stitch: null, lapped: false, fold: null,
+    });
     // 腰线各段从后中（右）、前中（左）走向另一头：左腿上正好反过来
     const mirrored = s === 'L';
     const o = (curve: string, reverse = false) => ({ curve, reverse });
     const marks = pocketMarks(chart, { front: 0, side: out, back: corners.back, inner }, { front: front.b, side: side.b, back: back.b });
     const fly = sign === spec.fly ? [{ path: flyPath(chart, sign, waistline), groove: false, stitched: true }] : [];
-    // 只有门襟、斜插袋叠了布。支撑随叠层宽度和深度渐退，屈髋时中间的单层布能独立起褶。
-    const flyLining: DraftPanel['stiffness'] = (_, __, p) =>
-      lining(Math.abs(p.x), FLY.width, waistline - p.y, FLY.depth, FLY.turn);
-    const pocketLining: DraftPanel['stiffness'] = (a, b, p) =>
-      lining(Math.abs(a - out) * chart.radius(b), 2 * SLANT.inset, waistline - p.y, SLANT.depth, SLANT.inset);
-    const pieces: [string, DraftPanel['outline'], DraftPanel['marks'], DraftPanel['stiffness']][] = [
-      ['front-in', [o(frontIn, mirrored), o('rise-front'), o(`inseam-${s}`), o(`hem-front-in-${s}`, true), o(`crease-front-${s}`, true)], fly, flyLining],
-      ['front-out', [o(frontOut, mirrored), o(`crease-front-${s}`), o(`hem-front-out-${s}`), o(`side-${s}`, true)], marks.slant, pocketLining],
-      ['back-out', [o(backOut, mirrored), o(`side-${s}`), o(`hem-back-out-${s}`, true), o(`crease-back-${s}`, true)], marks.backOut, null],
-      ['back-in', [o(backIn, mirrored), o(`crease-back-${s}`), o(`hem-back-in-${s}`), o(`inseam-${s}`, true), o('rise-back', true)], marks.backIn, null],
+    facings.push({ panel: `front-out-${s}`, seam: `side-${s}`, width: 2 * SLANT.inset, depth: SLANT.depth, turn: SLANT.inset, topstitched: false });
+    if (sign === spec.fly) facings.push({ panel: `front-in-${s}`, seam: 'rise-front', topstitched: true, ...FLY });
+    const pieces: [string, DraftPanel['outline'], DraftPanel['marks']][] = [
+      ['front-in', [o(frontIn, mirrored), o('rise-front'), o(`inseam-${s}`), o(`hem-front-in-${s}`, true), o(`crease-front-${s}`, true)], fly],
+      ['front-out', [o(frontOut, mirrored), o(`crease-front-${s}`), o(`hem-front-out-${s}`), o(`side-${s}`, true)], marks.slant],
+      ['back-out', [o(backToDart, mirrored), o(dartName), o(dartName, true), o(dartToSide, mirrored), o(`side-${s}`), o(`hem-back-out-${s}`, true), o(`crease-back-${s}`, true)], marks.backOut],
+      ['back-in', [o(backIn, mirrored), o(`crease-back-${s}`), o(`hem-back-in-${s}`), o(`inseam-${s}`, true), o('rise-back', true)], marks.backIn],
     ];
-    const halfWaist = Math.abs(nodes.get(side.node)!.x);
-    for (const [name, outline, marks, stiffness] of pieces) {
-      const waistShift = name.startsWith('front') ? FRONT_DROP : -BACK_LIFT;
+    blocks.push({
+      s, out, chart, kneeAt, length, crotchA, crotchB, thighAt: THIGH_LINE,
+      front: [frontIn, frontOut], back: [backIn, backToDart, dartToSide], seatA: chart.coords(seat)[0],
+    });
+    for (const [name, outline, marks] of pieces) {
       panels.push({
         name: `${name}-${s}`,
         chart,
         outline,
         pinned: false,
         cuff: false,
-        stiffness,
-        shift: (_, __, point) => {
-          const toCenter = 1 - ramp(Math.abs(point.x), 0, halfWaist);
-          return [0, waistShift * toCenter * ramp(point.y, CROTCH_CENTER.y, waistline)];
-        },
+        stiffness: null,
+        shift: null,
         gather: null,
         marks,
         quilted: false,
       });
     }
   });
-  return { nodes, curves, panels };
-}
-
-/** 从叠层中部向边缘、从下端弧线向底边过渡到单层布。 */
-function lining(across: number, width: number, down: number, depth: number, taper: number): number {
-  const coverage = (1 - MathUtils.smoothstep(across, width / 2, width)) * ramp(depth - down, 0, taper);
-  return MathUtils.lerp(1, LINED_STIFFNESS, coverage);
+  return { nodes, curves, panels, facings, weltDarts, paper: (measure) => trouserPattern(blocks, measure) };
 }
 
 /** 在前后腰口之间按实测弧长分裆，返回交裆点对应的射线角度。 */
@@ -200,7 +207,7 @@ function flyPath(chart: LegChart, sign: number, waistline: number): [number, num
 
 type Around<K extends string> = Record<K, number>;
 
-/** 口袋与后省。angle 为前后裤线、侧缝、内缝绕腿轴的角度，top 为腰线在那里的位置（坐标图的参数 b） */
+/** 口袋。angle 为前后裤线、侧缝、内缝绕腿轴的角度，top 为腰线在那里的位置（坐标图的参数 b） */
 function pocketMarks(chart: LegChart, angle: Around<'front' | 'side' | 'back' | 'inner'>, top: Around<'front' | 'side' | 'back'>): Record<'slant' | 'backOut' | 'backIn', DraftPanel['marks']> {
   const groove = { groove: true, stitched: false };
   /** 绕腿走 distance 米转过的角度 */
@@ -220,10 +227,9 @@ function pocketMarks(chart: LegChart, angle: Around<'front' | 'side' | 'back' | 
     ];
   };
   // 绕过 ±π：外侧的一片在 |a| < π 一边
-  const dart = angle.back - outward * turn(WELT.shift, b);
   return {
     slant: [{ ...groove, path: slant }, { path: slant.map(([a, t]) => [a - outward * turn(SLANT_STITCH, t), t]), groove: false, stitched: true }],
-    backOut: [...welt(-outward), { ...groove, path: [[dart, top.back], [dart, b - WELT.height / 2]] }],
+    backOut: welt(-outward),
     backIn: welt(outward),
   };
 }

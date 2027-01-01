@@ -35,6 +35,8 @@ export interface ClothPattern {
   fasteners: Fastener[];
   /** 打版时就重叠的布料顶点，始终参与自碰撞检测。 */
   overlap: Uint32Array;
+  /** 第一块里片在 index 中的起点。缝到已有接缝时，共用顶点但不与外层组成弯曲铰链。 */
+  liningStart?: number;
 }
 
 /** 缓冲里连续的一段 */
@@ -79,7 +81,7 @@ interface FirstEdge {
  * 网格的边（静止长度取自裁片，被皮带勒住的地方横向缩短）与每条内部边的铰链（公共边按第一个三角形的方向，两侧的对角顶点），各自分组排好。
  * 两侧三角形在裁片上不共用顶点，就是一条缝线：两片的边长取平均（差的那一点是吃势），抗弯刚度乘 SEAM_STIFFNESS
  */
-export function clothTopology({ index, cut, gather, stiffness, folds, pinned }: ClothPattern, positions: Float32Array, collarStart: number, fabric: Pick<Fabric, 'stretch' | 'warpCompression'>): { edges: Edges; hinges: Hinges } {
+export function clothTopology({ index, cut, gather, stiffness, folds, pinned, liningStart }: ClothPattern, positions: Float32Array, collarStart: number, fabric: Pick<Fabric, 'stretch' | 'warpCompression'>): { edges: Edges; hinges: Hinges } {
   const { warpCompression = 1 } = fabric;
   const woven = typeof fabric.stretch !== 'number';
   const first = new Map<number, FirstEdge>();
@@ -93,6 +95,7 @@ export function clothTopology({ index, cut, gather, stiffness, folds, pinned }: 
   const key = (a: number, b: number) => (a < b ? a * 67108864 + b : b * 67108864 + a);
   const pressed = new Map(folds.map(({ a, b, angle }) => [key(a, b), angle]));
   for (let t = 0; t < index.length; t += 3) {
+    if (t === liningStart) first.clear();
     for (let k = 0; k < 3; k++) {
       const i = t + k, j = t + ((k + 1) % 3);
       const a = index[i], b = index[j], opposite = index[t + ((k + 2) % 3)];
@@ -191,7 +194,7 @@ function cutArea({ index, uv }: Cut, t: number): number {
 }
 
 /** 与 bend.wgsl 相同的有向二面角。 */
-function foldAngle(x: Float32Array, a: number, b: number, p: number, r: number): number {
+export function foldAngle(x: Float32Array, a: number, b: number, p: number, r: number): number {
   const point = (i: number) => new Vector3().fromArray(x, i * 3);
   const edge = point(b).sub(point(a)).normalize();
   const first = edge.clone().cross(point(p).sub(point(a))).normalize();

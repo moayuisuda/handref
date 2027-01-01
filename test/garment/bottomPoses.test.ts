@@ -7,13 +7,63 @@ import { BOARD, STOOL } from '../../src/torso/stool';
 import { SIDES, limbName, torsoJoint } from '../../src/torso/skeleton';
 import { gpu } from '../gpu';
 import { selfCrossings } from '../selfIntersection';
-import { specOf, meshOf } from './fixtures';
+import { specOf, meshOf, sewnTrousers } from './fixtures';
 import { openings, piercedLegs, creaseTurn } from './measure';
 import { playPreset } from './playback';
 
+// 沿同一段裤线比较弧长与弦长，区分膝窝折回的布和被压短的平面。
+// 四条边足以跨过一道褶。用前片作对照，避免把正常的屈膝弧度也计成褶子。
+function checkKneeFolds({ mesh, positions }: ClothSimulation, { leg }: TrousersSpec) {
+  const next = new Map(mesh.folds.map(({ a, b }) => [a, b]));
+  const at = (v: number) => new Vector3().fromArray(positions, v * 3);
+  for (const side of SIDES) {
+    const knee = mesh.bind.p[torsoJoint(limbName('knee', side))];
+    let front = 0, back = 0;
+    for (const { a } of mesh.folds) {
+      const rest = new Vector3().fromArray(mesh.positions, a * 3);
+      if (rest.x * knee.x < 0 || Math.abs(rest.y - knee.y) > leg.knee[1]) continue;
+      const start = at(a);
+      let v = a, length = 0;
+      for (let i = 0; i < 4; i++) {
+        const b = next.get(v)!;
+        length += at(v).distanceTo(at(b));
+        v = b;
+      }
+      const extra = length - start.distanceTo(at(v));
+      if (rest.z > knee.z) front = Math.max(front, extra);
+      else back = Math.max(back, extra);
+    }
+    expect(front, side).toBeLessThan(mesh.cell);
+    expect(back, side).toBeGreaterThan(mesh.cell);
+  }
+}
+
+// 侧视图里沿着袋口下方的侧缝量局部弯折。用弦作基准，允许整条缝随裤管倾斜。
+function checkSideSeams({ mesh, positions }: ClothSimulation, spec: TrousersSpec) {
+  const { curves } = sewnTrousers(spec);
+  const depth = spec.leg.thigh[1];
+  const span = Math.round(depth / (2 * mesh.cell));
+  for (const side of SIDES) {
+    const hip = mesh.bind.p[torsoJoint(limbName('hip', side))];
+    const line = curves.get(side === 'right' ? 'side-R' : 'side-L')!;
+    const point = (i: number) => new Vector3().fromArray(positions, 3 * line[i]);
+    const offsets: number[] = [];
+    for (let i = span; i + span < line.length; i++) {
+      const drop = hip.y - mesh.positions[3 * line[i] + 1];
+      if (drop < 0 || drop > 2 * depth) continue;
+      const a = point(i - span), b = point(i), c = point(i + span);
+      const z = MathUtils.lerp(a.z, c.z, MathUtils.inverseLerp(a.y, c.y, b.y));
+      offsets.push(Math.abs(b.z - z));
+    }
+    expect(offsets.length).toBeGreaterThan(0);
+    expect(Math.max(...offsets), side).toBeLessThan(spec.fabric.thickness);
+  }
+}
+
 // 站姿下，裤脚不应被脚背顶翻，裤管外沿从大腿到脚踝应平顺收窄，不能贴着膝盖凹进去。
 function checkStandingTrousers(cloth: ClothSimulation) {
-  const { mesh, positions } = cloth;
+  const { garment: mesh, positions } = cloth;
+  checkSideSeams(cloth, specOf('trousers') as TrousersSpec);
   expect(creaseTurn(cloth, 0.22, 0.72, 0.95), '裤线锯齿').toBeLessThan(MathUtils.degToRad(4));
   const hems = openings(mesh.index).filter(([v]) => !mesh.pinned[v]);
   expect(hems).toHaveLength(2);
@@ -64,7 +114,7 @@ function checkSquatTrousers({ mesh, positions, pose }: ClothSimulation) {
 }
 
 // 以版型的前腰到门襟下端为取样区，坐下后仍跟踪同一批布点。允许几道局部褶子，避免整片一起鼓起。
-function frontFolds({ mesh, positions, body }: ClothSimulation, { waist }: TrousersSpec) {
+function frontFolds({ garment: mesh, positions, body }: ClothSimulation, { waist }: TrousersSpec) {
   const front = new Uint8Array(mesh.pinned.length);
   const raised = new Set<number>();
   let total = 0, halfWidth = 0;
@@ -114,7 +164,7 @@ describe('下装的布料模拟', () => {
     const restart = await cloth.prepareStanding(new Vector3(0, -9.8, 0));
     for (const id of GARMENT_POSES.pleated) {
       const { asleepAt } = await playPreset(cloth, restart, id, 30);
-      expect(piercedLegs(cloth, mesh.index), id).toBe(0);
+      expect(piercedLegs(cloth, cloth.mesh.index), id).toBe(0);
       expect(asleepAt, id).toBeGreaterThan(0);
       const { positions: x, pose: { stool, board } } = cloth;
       let sunk = 0;
@@ -123,7 +173,7 @@ describe('下装的布料模拟', () => {
         const onStool = board
           ? Math.abs(x[o]) < BOARD.width / 2 - BOARD.round && Math.abs(x[o + 2] - BOARD.z) < BOARD.depth / 2 - BOARD.round
           : Math.hypot(x[o], x[o + 2] - STOOL.z) < STOOL.radius - STOOL.round;
-        if (onStool && mesh.positions[o + 2] < 0 && Math.abs(x[o + 1] - stool) < 0.02) pressed.expandByPoint(point.fromArray(x, o));
+        if (onStool && cloth.mesh.positions[o + 2] < 0 && Math.abs(x[o + 1] - stool) < 0.02) pressed.expandByPoint(point.fromArray(x, o));
         sunk = Math.max(sunk, (onStool && x[o + 1] > (board ? stool - BOARD.height : stool / 2) ? stool : 0) - x[o + 1]);
       }
       expect(sunk, id).toBeLessThan(0.002);
@@ -137,13 +187,15 @@ describe('下装的布料模拟', () => {
       if (kind === 'trousers' && id === 'upright') checkStandingTrousers(cloth);
       // 膝窝夹入的布层随动作采样率变化，和下面 20 帧的切换测试分别检查。
       if (kind === 'trousers' && id === 'squat') {
-        expect(selfCrossings(x, mesh.index), id).toHaveLength(0);
-        // 小腹折进去的地方布面相贴，细分后的显示面会互相擦过几十微米；超过 0.1 毫米才看得见
-        expect(selfCrossings(cloth.surface.positions, cloth.surface.index).filter(({ depth }) => depth > 0.0001), '蹲姿裤面').toHaveLength(0);
+        expect(selfCrossings(x, cloth.mesh.index), id).toHaveLength(0);
+        // 夹紧的布面细分后也不能翻面穿过相邻的褶层。
+        expect(selfCrossings(cloth.surface.positions, cloth.surface.index), '蹲姿裤面').toHaveLength(0);
         checkSquatTrousers(cloth);
       }
       if (kind === 'trousers' && (id === 'sit' || id === 'kneesTogether')) {
-        const folds = frontFolds(cloth, specOf(kind) as TrousersSpec);
+        const spec = specOf(kind) as TrousersSpec;
+        if (id === 'sit') checkKneeFolds(cloth, spec);
+        const folds = frontFolds(cloth, spec);
         expect(folds.share, id).toBeLessThan(0.2);
         expect(folds.depth, id).toBeLessThan(mesh.cell);
         // 允许一条大腿上的局部折边，不允许连成横跨两腿的隆起。

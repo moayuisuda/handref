@@ -2,13 +2,13 @@ import { BUTTON_THICKNESS, COMPRESSED_GAP, PLACKET_GAP, SHANK_LENGTH, SLOT_HALF,
 import { Vector3 } from 'three';
 import type { BodyShape, ClothRoom } from '../torso/bodyShape';
 import type { Figure } from '../torso/figures';
-import { fromWords } from '../torso/partSet';
+import { fromWords, type PartSet } from '../torso/partSet';
 import { copyFrames, createFrames, type TorsoFrames } from '../torso/skeleton';
 import { BOARD, STOOL } from '../torso/stool';
 import { BodyField } from './BodyField';
 import { GRID_TABLE, gridBytes, SEARCH_LANES, type BoundKernel, type ClothGpu, type KernelName } from './clothGpu';
 import { NO_VERTEX, weaveElements, clothTopology, vertexInverseMass, type ClothPattern, type Edges, type Group, type Hinges } from './clothTopology';
-import type { Fabric } from './garments';
+import { bendingRigidity, type Fabric } from './garments';
 import { GRIP_SPEED, MAX_SUBSTEPS, SUBSTEP, stepDuration } from './clothTime';
 
 /** 重铺预解的模拟时间上限（秒）。布被腿和地面夹紧时，局部张力可能一直无法释放。 */
@@ -59,8 +59,6 @@ const MIN_CROSSINGS = 1 << 12;
  */
 const CREASE_ROUND = 0.8;
 const CREASE_SHARP = 0.12;
-/** 折痕锐度为 1 时，屈服之前的抗弯刚度是为 0 时的多少倍 */
-const SHARP_RIGIDITY = 4;
 
 /**
  * 布的内阻尼：每子步消去相邻两点相对速度的这一比例。纱线之间的摩擦很快吃掉布面自身的抖动，整块布一起的摆动不受影响；
@@ -105,6 +103,7 @@ interface Flight {
 
 export interface ClothInput extends ClothPattern {
   figure: Figure;
+  wrapped: PartSet;
   /** 初始位置（版型姿态） */
   positions: Float32Array;
   collarStart: number;
@@ -137,7 +136,7 @@ export interface Standing {
  *     版型曲面上衣身与袖筒交接处的折角不是布本身的形状，保留下来会在胸前留一道横棱。
  *     刚度取面料的抗弯刚度、按网格尺寸换算，与网格疏密无关；挺括的面料褶子大而少、面与面之间是平整的大块。
  *     折角超过屈服角之后弯矩不增反降（浆过的布、纸折出一道棱之后就顺着那道棱弯）：弯折集中到少数几条边上，面与面之间保持平整。
- *     面料的 sharpness 越大，屈服角越小、屈服之前越硬，折痕越锐；为 0 时屈服角大到碰不到，弯折均匀散开成圆弧；
+ *     sharpness 越大，屈服角越小、屈服之前越硬。回弹面料在大弯折下仍有回复弯矩，锐度控制从曲率抗弯过渡到线性角弹簧；
  *     熨出的折痕（百褶、裤线）趋向的不是展平，而是熨好的角度；
  *   - 地面与凳子（motion.wgsl）：布落在上面、从凳边垂下去，同样有摩擦；与人台夹着布时以人台为准；
  *   - 碰撞（bodyContact.wgsl、motion.wgsl）：人台的距离场，保持布料厚度的距离，接触处按摩擦系数抵消相对人台表面的切向滑动；
@@ -232,6 +231,7 @@ export class ClothSolver {
     this.selfDistance = Math.min(fabric.layerGap ?? 2 * fabric.thickness, MESH_SHARE * meanEdge);
     this.touched = new Float64Array(this.count);
     this.room = {
+      wrapped: input.wrapped,
       crevice: this.selfDistance / 2 + fabric.thickness,
       underfoot: 2 * fabric.thickness + (2 * layers - 1) * this.selfDistance,
     };
@@ -283,13 +283,29 @@ export class ClothSolver {
       for (let k = 0; k < 3; k++) staging[4 * i + k] = velocity[3 * i + k];
     }
     this.device.queue.writeBuffer(this.buffers.velocity, 0, staging);
-    // 每次查找接触会写回带动量。人台在整个提布过程中不动。
+    // 布内张力和接触可能使布面提前回落。重力抛升每批检查一次质心，
+    // 停止上升就结束预解并清零速度。无重力的提布按指定时长完成。
+    const gravityLift = acceleration.lengthSq() > 0;
     const steps = Math.round(duration / SUBSTEP);
     for (let i = 0; i < steps; i += MAX_SUBSTEPS) {
+      // 每次查找接触会写回带动量。人台在整个提布过程中不动。
       this.anchors.carried.fill(0);
       await this.step(Math.min(MAX_SUBSTEPS, steps - i) * SUBSTEP, acceleration, body, 'lift');
+      if (gravityLift && this.falling(acceleration)) break;
     }
     this.reset(body.pose.stool);
+  }
+
+  /** 总动量在重力方向的投影。按质量加权，避免密缝和里片的布点数主导放手时机。 */
+  private falling(gravity: Vector3): boolean {
+    const { velocity, inverseMass } = this;
+    let momentum = 0;
+    for (let i = 0; i < inverseMass.length; i++) {
+      if (inverseMass[i] === 0) continue;
+      const v = 3 * i;
+      momentum += (velocity[v] * gravity.x + velocity[v + 1] * gravity.y + velocity[v + 2] * gravity.z) / inverseMass[i];
+    }
+    return momentum >= 0;
   }
 
   private packPositions(out: Float32Array): void {
@@ -616,7 +632,7 @@ export class ClothSolver {
     const { fabric, selfDistance } = this;
     // 取布此刻的样子：拉长了的边按原长分格子会漏找，从那里穿过去
     const longest = longestEdge(this.start, this.edges.pairs);
-    const { rigidity, sharpness } = fabric;
+    const { sharpness } = fabric;
     // 两点各自移动 travel 以内，相对的移动至多两倍
     const reach = selfDistance + CONTACT_SLACK + 2 * travel;
     const data = new ArrayBuffer(UNIFORM_STRIDE);
@@ -626,7 +642,7 @@ export class ClothSolver {
       Math.max(0, 1 - fabric.damping * SUBSTEP),
       typeof fabric.stretch === 'number' ? fabric.stretch / h2 : 0,
       COMPRESSION / h2,
-      1 / (rigidity * SHARP_RIGIDITY ** sharpness * h2),
+      1 / (bendingRigidity(fabric) * h2),
       CREASE_ROUND * (CREASE_SHARP / CREASE_ROUND) ** sharpness,
       fabric.thickness,
       fabric.friction,
@@ -650,7 +666,7 @@ export class ClothSolver {
       substeps, board ? BOARD.z : STOOL.z, STOOL.radius, STOOL.round, this.stool, stool,
       PLACKET_GAP, COMPRESSED_GAP, SHANK_LENGTH, this.releaseStep, RELEASE_STEPS, RELEASE_FORCE,
       BOARD.width / 2, BOARD.height / 2, BOARD.depth / 2, board ? BOARD.round : 0,
-      GRIP_SPEED * SUBSTEP, this.room.underfoot,
+      GRIP_SPEED * SUBSTEP, this.room.underfoot, fabric.warpCompression ?? 1, sharpness,
     ], floats.length + 4);
     return data;
   }
@@ -835,7 +851,7 @@ export class ClothSolver {
       stretchFirst,
       stretchForward,
       stretchBackward: [...stretchForward].reverse(),
-      bends: perGroup('solveBends', hinges.groups, hingeRanges),
+      bends: perGroup(fabric.bending === 'elastic' ? 'solveElasticBends' : 'solveBends', hinges.groups, hingeRanges),
       internalDamping: perGroup('dampInternal', edges.groups, edgeRanges, { value: buffers.velocity }),
       followAnchors: bind('followAnchors'),
       followDrag: bind('followDrag'),

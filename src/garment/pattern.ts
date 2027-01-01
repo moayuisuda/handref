@@ -11,10 +11,11 @@ import { SleeveChart, TorsoChart } from './charts';
 import { assemblePlacket } from './placket';
 import { layOut, type CutSheet } from './cut';
 import { draftGarment } from './draft';
+import { cutFacings } from './lining';
 import { draftTrousers } from './draftTrousers';
 import type { Lap } from './FrontLap';
 import { SLEEVE_LENGTH, type GarmentSpec, type OpenRobeSpec, type RobeSpec, type TopSpec } from './garments';
-import { sew, type PanelMesh, type Sewn } from './panelMesh';
+import { sew, type ClothPanel, type Sewn } from './panelMesh';
 import { NECK_SLIP, draftOpenRobe } from './openRobe';
 import { dressingPath, standingAngles } from './poses';
 import { draftRobe } from './robe';
@@ -53,6 +54,8 @@ export interface GarmentMesh extends ClothPattern {
   bind: TorsoFrames;
   /** 线稿画出裁片之间的缝线：平裁衣服的领襟、接袖、衽、背缝都是画里要有的线 */
   seamLines?: boolean;
+  /** 细分时保持裁片和布面重合的对位点。只约束插值，不固定模拟顶点。 */
+  registration?: readonly number[];
   /** 从第几片版片起是另一块颜色的布腰带；没有时不设 */
   sash?: number;
   /** 穿上、换姿势时人台表面最快多快（米/秒）：大袖、窄裙要给布留出滑开的时间。不设时用 ClothSimulation 的上限 */
@@ -78,6 +81,8 @@ export interface GarmentMesh extends ClothPattern {
   leash: Float32Array;
   /** 各顶点离人台的距离（版型姿态，米）：布料向内最多能移动多远（见 ClothSolver 的后挡）；裙子不跟着腿，没有后挡，为无穷大 */
   clearance: Float32Array;
+  /** 缝上里片后的求解网格。外层单独细分和受风。 */
+  lined?: ReturnType<typeof join> & Hang & Pick<ClothPattern, 'overlap' | 'liningStart'>;
   /** 翻领（trims.ts）；没有翻领为 null */
   collar: SkinnedTrim | null;
   standTop: readonly number[];
@@ -103,7 +108,7 @@ export const TETHER = 0.12;
 
 /**
  * 由规格做出一件缝好的衣服：
- *   1. 打版：在人台上画出各片版片的轮廓线（上衣 draft.ts，西裤 draftTrousers.ts）；裙子直接在平面上裁（skirts.ts）；
+ *   1. 打版：上衣和西裤在人台上确定缝线，平裁的另画纸样（shirtPattern、trouserPattern）；裙子直接平裁（skirts.ts）；
  *   2. 缝合（panelMesh.ts）：每条线按网格边长等距取点，相邻两片共用；平裁直接在纸样上剖分，立裁先展平，得到布料的静止形状（ClothSolver）；
  *   3. 蒙皮权重、锚点、离人台的距离，与翻领、纽扣、皮带。
  */
@@ -121,15 +126,27 @@ function construct(spec: GarmentSpec, figure: Figure): Constructed {
   if (spec.style === 'tailored') return buildTop(spec, figure, body, bind);
   const { cell, quilting } = spec;
   if (spec.style === 'trousers') {
-    const sewn = sew(draftTrousers(spec, body, bind), cell);
+    const draft = draftTrousers(spec, body, bind);
+    const sewn = sew(draft, cell);
     const band = { height: spec.waist.top - spec.waist.width / 2, ...spec.belt };
     const seat = beltSeat(band, waistChart(spec.waist, body));
     const belt = buildBelt({ ...band, girth: seatGirth(seat) }, seat, body);
     const sheet = layOut([...sewn.panels, belt], quilting);
     // 裤腰固定在腰上，只跟着躯干走：按远近分到大腿的权重，深屈髋时会把它转进肚子里
     const { trunk, all } = body.parts;
-    const binding = Float64Array.from(sewn.points, (_, v) => (sewn.pinned.has(v) ? trunk : all));
-    return { figure, bind, cell, ...join(sewn), ...fitted(sewn.points, body, binding), sheet, ...PLAIN, belt };
+    const outer = join(sewn);
+    const { points, panels, overlap } = cutFacings(sewn, draft, outer);
+    const binding = Float64Array.from(points, (_, v) => (sewn.pinned.has(v) ? trunk : all));
+    const lined = { ...join({ ...sewn, points, panels }), ...fitted(points, body, binding), overlap, liningStart: outer.index.length };
+    // 面布在求解网格的开头，直接共用这一段蒙皮和约束。
+    const n = sewn.points.length;
+    return {
+      figure, bind, cell, ...outer, sheet, ...PLAIN, belt, lined,
+      // 省尖与嵌线袋上沿相接，展开图上的两条省边在此折返。
+      registration: draft.weltDarts.map((name) => sewn.curves.get(name)!.at(-1)!),
+      joints: lined.joints.subarray(0, n * INFLUENCES), weights: lined.weights.subarray(0, n * INFLUENCES),
+      anchors: lined.anchors.subarray(0, n * 3), leash: lined.leash.subarray(0, n), clearance: lined.clearance.subarray(0, n),
+    };
   }
   const { hang, skirt, ...sewn } = buildSkirt(spec, body);
   const sheet = layOut(sewn.panels, quilting);
@@ -279,9 +296,9 @@ function buildTop(spec: TopSpec, figure: Figure, body: BodyShape, bind: TorsoFra
 }
 
 /** 各片合成一张网格。排料（layOut）会移动各片的裁片坐标，要先排好 */
-function join({ points, panels, folds, pinned, cuff }: Omit<Sewn, 'curves'>) {
+function join({ points, panels, folds, pinned, cuff }: Omit<Sewn, 'curves' | 'panels'> & { panels: ClothPanel[] }) {
   const cutVertex: number[] = [], cutIndex: number[] = [], uv: number[] = [], gather: number[] = [], stiffness: number[] = [], panel: number[] = [];
-  panels.forEach((mesh: PanelMesh, i) => {
+  panels.forEach((mesh, i) => {
     const base = cutVertex.length;
     for (const v of mesh.vertices) cutVertex.push(v);
     for (const c of mesh.uv) uv.push(c);

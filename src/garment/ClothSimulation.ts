@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { wrappedLimbs } from './limbContact';
 import { TORSO_AXIS_Z } from './charts';
 import { BodyShape, limbCones } from '../torso/bodyShape';
 import { vertexNormals } from '../math/normals';
@@ -54,7 +55,7 @@ export class ClothSimulation {
   /** 显示用的曲面（每次 step 返回 true 后更新） */
   readonly surface: ClothSurface;
   readonly collar: CollarFit | null;
-  /** 包含翻领中层的完整求解网格。 */
+  /** 包含里片和翻领中层的完整求解网格。 */
   readonly mesh: GarmentMesh;
   private readonly bodice: Float32Array;
   readonly holes: Buttonholes | null;
@@ -77,7 +78,7 @@ export class ClothSimulation {
 
   constructor(
     gpu: ClothGpu,
-    garment: GarmentMesh,
+    readonly garment: GarmentMesh,
     fabric: Fabric,
     unbuttoned = 0,
   ) {
@@ -85,10 +86,11 @@ export class ClothSimulation {
     const pattern = garment.bind;
     this.collar = garment.fasteners.length && garment.collar
       ? new CollarFit(garment.collar, garment.standTop, garment.positions, garment.cell) : null;
-    const mesh = this.collar ? this.collar.sew(garment, new BodyShape(garment.figure).setPose(pattern)) : garment;
+    const lined = garment.lined ? { ...garment, ...garment.lined } : garment;
+    const mesh = this.collar ? this.collar.sew(lined, new BodyShape(garment.figure).setPose(pattern)) : lined;
     this.mesh = mesh;
     this.pattern = patternId(mesh);
-    this.guards = guards(mesh, pattern, fabric.thickness, garment.positions.length);
+    this.guards = guards(mesh, pattern, fabric.thickness, lined.positions.length);
     // 缓存的纸样始终保留全部纽扣和扣眼。每次穿衣仅选择本次解除约束的钉扣点。
     const open = new Set(mesh.fasteners.filter((_, i) => unbuttoned & (1 << i)).map((f) => f.button));
     // 解开最上方的扣子后，领座前端也要能离开脖子。只保留后颈中缝处的支撑，不改缓存的纸样。
@@ -97,7 +99,8 @@ export class ClothSimulation {
     const pinned = openNeck
       ? mesh.pinned.map((fixed, i) => fixed && positions[3 * i + 2] < TORSO_AXIS_Z && Math.abs(positions[3 * i]) <= cell ? 1 : 0)
       : mesh.pinned;
-    this.solver = new ClothSolver(gpu, { ...mesh, collarStart: garment.positions.length / 3, pinned, fabric, open, grounded: mesh.figure.grounded, limbs: limbCones(mesh.figure).length, layers: mesh.layers, backstop: this.guards.depth });
+    const wrapped = wrappedLimbs(pattern, garment.positions, garment.index);
+    this.solver = new ClothSolver(gpu, { ...mesh, wrapped, collarStart: lined.positions.length / 3, pinned, fabric, open, grounded: mesh.figure.grounded, limbs: limbCones(mesh.figure).length, layers: mesh.layers, backstop: this.guards.depth });
     this.wind = new Wind(fabric.density, mesh.positions.length);
     this.next = createFrames(mesh.figure);
     this.body = new BodyShape(mesh.figure, this.solver.room).setPose(pattern);
@@ -235,7 +238,7 @@ export class ClothSimulation {
       const duration = skirt.lift(bind, pose, this.positions, pinned, velocity, GRIP_SPEED);
       await solver.lift(this.body, duration, new Vector3());
     } else {
-      // 袖管和裤管套在四肢上，沿重力反向提起，预解到自由抛升的最高点。
+      // 袖管和裤管套在四肢上，沿重力反向提起，最多预解到自由抛升的最高点。
       if (!gravity.lengthSq()) throw new Error('提起衣物需要重力方向');
       const up = gravity.clone().normalize().multiplyScalar(-GRIP_SPEED);
       for (let i = 0; i < pinned.length; i++) if (!pinned[i]) up.toArray(velocity, i * 3);
@@ -349,7 +352,7 @@ export class ClothSimulation {
     this.pull(next);
     const { start: positions, velocity, push } = this.solver;
     const cloth = { positions, velocity, push };
-    this.wind.blow(wind, duration, cloth, this.mesh.index);
+    this.wind.blow(wind, duration, cloth, this.garment.lined ? this.garment.index : this.mesh.index);
     if (this.mesh.skirt && next.p[PELVIS].z > next.figure.rest[PELVIS].z) smoothSkirt(next, cloth);
     if (!grab) this.grip = null;
     else {

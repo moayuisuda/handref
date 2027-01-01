@@ -107,6 +107,9 @@ export interface PanelMesh extends Placket {
   outline: CutOutline;
 }
 
+/** 面布和里片参与求解的共同数据。里片不绘制轮廓和明线。 */
+export type ClothPanel = Pick<PanelMesh, 'vertices' | 'triangles' | 'uv' | 'gather' | 'stiffness'>;
+
 /** 一条缝的两边采用相同的弧长分数，省道和袖底缝在纸上有两条边，在空间里只有一条。 */
 function paperOutline(piece: Paper, panel: DraftPanel, distance: (name: string) => number[]) {
   const boundary: number[] = [];
@@ -214,22 +217,26 @@ export function triangulate(outline: number[], h: number, name: string, crease?:
     minV = Math.min(minV, uv[i * 2 + 1]);
     maxV = Math.max(maxV, uv[i * 2 + 1]);
   }
-  const row = (start: number, v: number) => {
-    for (let u = start; u < maxU; u += h) {
-      if (insidePolygon(uv, m, u, v) && !nearOutline(uv, m, u, v, h)) uv.push(u, v);
-    }
+  const add = (u: number, v: number) => {
+    if (insidePolygon(uv, m, u, v) && !nearOutline(uv, m, u, v, h)) uv.push(u, v);
   };
+  const spacing = (h * Math.sqrt(3)) / 2;
   if (crease) {
-    // 以纵贯裤片的熨线为基准，从每个等距采样点沿纬向布点。
-    // 缝合后两侧网格逐行对齐，避免熨线上的点因连边疏密交替而起锯齿。
-    for (let k = 0; k <= crease.segments; k++) {
-      const i = (2 * (crease.start + k)) % outline.length;
-      const u = uv[i];
-      row(u - Math.floor((u - minU) / h) * h, uv[i + 1]);
+    // 直丝折痕本身占一列，两侧按这列的采样间距错开半格。
+    // 用近等边三角形，避免方格剖分的长对角边牵着布面来回转折。
+    const u = uv[2 * crease.start], v = uv[2 * crease.start + 1];
+    const end = (crease.start + crease.segments) % m;
+    const step = Math.abs(uv[2 * end + 1] - v) / crease.segments;
+    if (uv[2 * end] !== u || !step) throw new Error(`版片 ${name}：折痕须沿直丝`);
+    for (let col = Math.ceil((minU - u) / spacing); u + col * spacing < maxU; col++) {
+      const offset = v + (Math.abs(col) % 2) * step / 2;
+      const first = Math.ceil((minV - offset) / step);
+      for (let j = first; offset + j * step < maxV; j++) add(u + col * spacing, offset + j * step);
     }
   } else {
-    const rowHeight = (h * Math.sqrt(3)) / 2;
-    for (let k = 0, v = minV + rowHeight / 2; v < maxV; k++, v += rowHeight) row(minU + ((k % 2) * h) / 2, v);
+    for (let k = 0, v = minV + spacing / 2; v < maxV; k++, v += spacing) {
+      for (let u = minU + ((k % 2) * h) / 2; u < maxU; u += h) add(u, v);
+    }
   }
   return triangulatePoints(uv, m, name);
 }

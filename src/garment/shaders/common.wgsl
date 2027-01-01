@@ -61,6 +61,10 @@ struct Params {
   gripTravelLimit: f32,
   /** 腿贴地时给压在下面的布留的高度（ClothRoom.underfoot） */
   underfoot: f32,
+  /** 机织面料经向相对纬向的受压柔度。 */
+  warpCompression: f32,
+  /** 回弹面料中线性折角在弯曲约束中的占比。 */
+  sharpness: f32,
 }
 
 /** 一点从这次查找接触到下次查找之间预计的位移：被人台带着走的，布自己相对人台走的（可能中途停下） */

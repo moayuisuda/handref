@@ -3,7 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { clipMesh } from '../math/clip';
 import { surfaceNets } from '../math/surfaceNets';
 import type { FabricFinish } from '../render/materials';
-import { BodyShape, jointShape } from './bodyShape';
+import { BodyShape, bodyParts, jointShape, partsOf } from './bodyShape';
+import { meets } from './partSet';
 import type { Figure, FormName } from './figures';
 import { TORSO_JOINT_COUNT, baseName, restFrames, type TorsoFrames } from './skeleton';
 import { INFLUENCES, LinearBlendSkin } from './skinning';
@@ -39,6 +40,9 @@ export class PosedForm {
   private readonly rest: Float32Array;
   private readonly posed: Float32Array;
   private readonly snug: Float32Array;
+  /** 关节两侧的蒙皮权重差决定受压方向，乘积决定两侧共同牵动的程度。 */
+  private readonly folds: { side: Float32Array; shared: Float32Array }[];
+  private readonly mobility: Float32Array;
   /** 要贴到布底下的顶点 */
   private readonly covered: number[];
 
@@ -46,7 +50,14 @@ export class PosedForm {
     this.skin = bindForm(form, figure);
     this.rest = Float32Array.from(form.attributes.position.array);
     this.posed = new Float32Array(this.rest.length);
-    this.snug = snugness(form);
+    const masks = Array.from({ length: TORSO_JOINT_COUNT }, (_, joint) => partsOf(figure, (p) => p.joint === joint));
+    this.folds = bodyParts(figure).joints.map(({ proximal, distal }) => {
+      const a = skinValues(form, (j) => Number(meets(masks[j], proximal)));
+      const b = skinValues(form, (j) => Number(meets(masks[j], distal)));
+      return { side: b.map((w, v) => w - a[v]), shared: b.map((w, v) => 2 * w * a[v]) };
+    });
+    this.mobility = new Float32Array(form.attributes.position.count);
+    this.snug = skinValues(form, (joint) => Number(BARE.includes(baseName(joint))), (bare) => 1 - Math.min(bare, 1));
     this.covered = Array.from(this.snug.keys()).filter((v) => this.snug[v] > 0);
     this.geometry = new BufferGeometry().setIndex(form.index)
       .setAttribute('color', form.attributes.color)
@@ -59,12 +70,30 @@ export class PosedForm {
     const { skin, rest, posed, geometry } = this;
     skin.setPose(frames);
     for (let i = 0; i < rest.length; i += 3) skin.apply(i / 3, rest[i], rest[i + 1], rest[i + 2], false, posed, i);
+    const mobility = this.skinMobility(body);
+    body.pressSkin(posed, this.folds, mobility);
     body.makeRoomUnderShins(rest, posed);
     geometry.attributes.position.needsUpdate = true;
     geometry.computeVertexNormals();
     let loose: ArrayLike<number> = this.covered;
-    for (let k = 0; k < FIT_STEPS; k++) loose = body.fitSkin(posed, geometry.attributes.normal.array as Float32Array, this.snug, !this.figure.mesh, loose);
+    for (let k = 0; k < FIT_STEPS; k++) loose = body.fitSkin(posed, geometry.attributes.normal.array as Float32Array, this.snug, !this.figure.mesh, loose, mobility);
     geometry.boundingSphere = null;
+  }
+
+  /** 共用关节的皮肤不能同时跟随两侧做完整的位移。沿骨轴的混合方向为 -a·upper + b·fore，
+   * 接触力传入、位移传出各投影一次，系数为其长度平方。两段伸直时为 1，对折时为 (a-b)²。 */
+  private skinMobility(body: BodyShape): Float32Array | undefined {
+    const { wrapped } = body.room;
+    if (!wrapped) return;
+    const { mobility } = this;
+    mobility.fill(1);
+    body.folds.forEach(({ distal, upper, fore }, i) => {
+      if (!meets(distal, wrapped)) return;
+      const { shared } = this.folds[i];
+      const bend = 1 + upper.dot(fore);
+      for (let v = 0; v < mobility.length; v++) mobility[v] *= 1 - bend * shared[v];
+    });
+    return mobility;
   }
 }
 
@@ -74,11 +103,13 @@ const FIT_STEPS = 2;
 /** 小腿、脚和手常露在外面，保持真实人体的形状；其余部位贴到布底下，按蒙皮权重过渡 */
 const BARE: readonly string[] = ['knee', 'ankle', 'toe', 'wrist'];
 
-function snugness({ attributes: { skinIndex, skinWeight } }: SkinnedForm): Float32Array {
+/** 将每根骨骼的标量按蒙皮权重插值到皮肤上。 */
+function skinValues({ attributes: { skinIndex, skinWeight } }: SkinnedForm, value: (joint: number) => number, map = (x: number) => x): Float32Array {
+  const values = Array.from({ length: TORSO_JOINT_COUNT }, (_, joint) => value(joint));
   return Float32Array.from({ length: skinIndex.count }, (_, v) => {
-    let bare = 0;
-    for (let k = v * INFLUENCES; k < (v + 1) * INFLUENCES; k++) if (BARE.includes(baseName(skinIndex.array[k]))) bare += skinWeight.array[k];
-    return 1 - Math.min(bare / 255, 1);
+    let sum = 0;
+    for (let i = v * INFLUENCES; i < (v + 1) * INFLUENCES; i++) sum += values[skinIndex.array[i]] * skinWeight.array[i];
+    return map(sum / 255);
   });
 }
 

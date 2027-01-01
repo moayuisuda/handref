@@ -3,16 +3,15 @@ import { Buttonholes } from '../../src/garment/Buttonholes';
 import { CollarFit } from '../../src/garment/CollarFit';
 import { COLLAR_AROUND, COLLAR_ROW } from '../../src/garment/trims';
 import { ClothSurface } from '../../src/garment/ClothSurface';
-import { BOTTOM_KINDS, GARMENT_KINDS, PLEATED_LENGTH, TOP_KINDS, garmentSpec, resizePleats, type PleatedSpec, type BottomSpec, type TrousersSpec } from '../../src/garment/garments';
+import { BOTTOM_KINDS, DETAIL, GARMENT_KINDS, PLEATED_LENGTH, TOP_KINDS, garmentSpec, remeshed, resizePleats, type PleatedSpec, type BottomSpec, type TrousersSpec } from '../../src/garment/garments';
 import { draftGarment } from '../../src/garment/draft';
-import { draftTrousers } from '../../src/garment/draftTrousers';
 import { sew, type Sewn } from '../../src/garment/panelMesh';
 import { PATTERN_ANGLES, buildGarment, patternFrames } from '../../src/garment/pattern';
 import { BodyShape } from '../../src/torso/bodyShape';
 import { FABRIC_ID } from '../../src/garment/clothProtocol';
 import { FIGURES } from '../../src/torso/figures';
 import { selfCrossings } from '../selfIntersection';
-import { shirts, framesOf, specOf, topSpec, meshOf } from './fixtures';
+import { shirts, framesOf, specOf, topSpec, meshOf, sewnTrousers } from './fixtures';
 import { openings, perforatedIndex, measureEdges } from './measure';
 
 // 缝合后两片已共用顶点，要在各自的平面裁片上量缝边。
@@ -134,13 +133,89 @@ describe('衣服版型', () => {
     }
   });
 
-  it('西裤展平后后裆长于前裆，后片宽于前片，前后片内外缝能对齐', () => {
+  it.each(Object.values(DETAIL))('后腰省在纸样上张开，缝合时逐段等长，细分后省尖仍对准袋口（精度 %s）', (detail) => {
+    const spec = remeshed(specOf('trousers'), detail) as TrousersSpec;
+    const sewn = sewnTrousers(spec), mesh = buildGarment(spec);
+    const surface = new ClothSurface(mesh, spec.fabric.thickness);
+    for (const name of ['dart-R', 'dart-L']) {
+      const line = sewn.curves.get(name)!;
+      const edges = seamSegments(sewn, name);
+      expect(edges).toHaveLength(2);
+      for (const edge of edges) edge.forEach((length, i) => {
+        expect(length).toBeCloseTo(sewn.points[line[i]].distanceTo(sewn.points[line[i + 1]]), 6);
+      });
+      const { vertices, uv } = sewn.panels.find((p) => p.vertices.includes(line.at(-1)!))!;
+      const a = 2 * vertices.indexOf(line[0]), b = 2 * vertices.lastIndexOf(line[0]);
+      expect(Math.hypot(uv[a] - uv[b], uv[a + 1] - uv[b + 1])).toBeCloseTo(0.02, 6);
+      // 省边在纸样上折返，在布面上终止。若两边分别平滑，省尖附近的袋口会被拉弯。
+      const tip = 2 * mesh.cut.vertex.indexOf(line.at(-1)!);
+      expect(surface.cut.uv.slice(tip, tip + 2)).toEqual(mesh.cut.uv.slice(tip, tip + 2));
+    }
+  });
+
+  it.each(Object.values(DETAIL))('袋布下沿可滑动，门襟里片沿明线闭合，两者内部独立受力（精度 %s）', (detail) => {
+    const spec = remeshed(specOf('trousers'), detail) as TrousersSpec;
+    const { curves } = sewnTrousers(spec);
+    const shell = buildGarment(spec), lined = shell.lined!;
+    expect(selfCrossings(lined.positions, lined.index)).toHaveLength(0);
+    const seams = ['side-R', 'side-L'];
+    // 性能档的布点比门襟还疏，贴边的点全在缝线上，没有能独立活动的布面
+    if (detail !== DETAIL.fast) seams.push('rise-front');
+    const pieces = new Set(lined.panel.subarray(shell.panel.length));
+    expect(pieces.size).toBe(seams.length);
+    const free = (v: number) => v >= shell.pinned.length && !lined.pinned[v];
+    for (const panel of pieces) {
+      const index = lined.index.subarray(3 * lined.panel.indexOf(panel), 3 * (lined.panel.lastIndexOf(panel) + 1));
+      const rim = new Set(openings(index).flat());
+      const seam = seams.find((name) => curves.get(name)!.some((v) => !shell.pinned[v] && rim.has(v)))!;
+      expect(seam).toBeDefined();
+      expect([...rim].some((v) => shell.pinned[v])).toBe(true);
+      expect([...rim].some(free)).toBe(seam !== 'rise-front');
+      expect(index.some((v) => free(v) && !rim.has(v))).toBe(true);
+      seams.splice(seams.indexOf(seam), 1);
+    }
+  });
+
+  it.each(Object.values(DETAIL))('西裤挺缝两侧的内区网格没有偏长的对角线（精度 %s）', (detail) => {
+    const spec = remeshed(specOf('trousers'), detail) as TrousersSpec;
+    const { panels } = sewnTrousers(spec);
+    const halves = panels.filter(({ outline }) => outline.runs.some((run) => run.fold));
+    expect(halves).toHaveLength(8);
+    for (const { triangles, outline, uv } of halves) {
+      const length = (a: number, b: number) => Math.hypot(uv[2 * a] - uv[2 * b], uv[2 * a + 1] - uv[2 * b + 1]);
+      let worst = 0;
+      for (let t = 0; t < triangles.length; t += 3) {
+        const [a, b, c] = triangles.slice(t, t + 3);
+        // 贴着轮廓的点按缝长配对，只有内部能自由铺格。
+        if (2 * Math.min(a, b, c) < outline.points.length) continue;
+        const edges = [length(a, b), length(b, c), length(c, a)];
+        worst = Math.max(worst, Math.max(...edges) / Math.min(...edges));
+      }
+      // 方格剖分的长短边比为 √2。允许直丝采样取整造成的小幅差异。
+      expect(worst).toBeGreaterThanOrEqual(1);
+      expect(worst).toBeLessThan(1.05);
+    }
+  });
+
+  it('西裤挺缝沿直丝，后裆长于前裆，后片宽于前片，内外缝对齐', () => {
     const spec = specOf('trousers') as TrousersSpec;
-    const frames = patternFrames(FIGURES.lower);
-    const sewn = sew(draftTrousers(spec, new BodyShape(frames.figure).setPose(frames), frames), spec.cell);
+    const sewn = sewnTrousers(spec);
     const measure = (name: string) => seamSegments(sewn, name).map((lengths) => lengths.reduce((a, b) => a + b, 0));
     expect(Math.min(...measure('rise-back'))).toBeGreaterThan(Math.max(...measure('rise-front')));
     for (const side of ['R', 'L']) {
+      // 挺缝只分网格。两边的纱线方向和逐段原长都应相同，不能靠缝合拉齐。
+      for (const face of ['front', 'back']) {
+        const name = `crease-${face}-${side}`;
+        const halves = seamSegments(sewn, name);
+        expect(halves).toHaveLength(2);
+        expect(halves[0]).toEqual(halves[1]);
+        const line = sewn.curves.get(name)!;
+        for (const { vertices, uv } of sewn.panels) {
+          if (!vertices.includes(line[0]) || !vertices.includes(line.at(-1)!)) continue;
+          const across = line.map((v) => uv[2 * vertices.indexOf(v)]);
+          expect(Math.max(...across) - Math.min(...across)).toBe(0);
+        }
+      }
       for (const seam of ['side', 'inseam']) {
         const [a, b] = measure(`${seam}-${side}`);
         expect(Math.abs(a - b)).toBeLessThan(spec.cell);

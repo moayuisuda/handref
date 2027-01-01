@@ -1,5 +1,6 @@
 import { Vector3 } from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { wrappedLimbs } from '../src/garment/limbContact';
 import { BodyField } from '../src/garment/BodyField';
 import { ClothGpu, field as bodyField } from '../src/garment/clothGpu';
 import { ClothSimulation } from '../src/garment/ClothSimulation';
@@ -68,11 +69,11 @@ describe('显卡上的人台距离场', () => {
   }
 
   it.each([['trousers', 'squat'], ['trousers', 'seiza'], ['shirt', 'akimbo'], ['daxiushan', 'akimbo+squat']] as const)('与 CPU 的人台一致，含弯起的关节两侧和帧初、帧末的姿态（%s %s）', async (kind, pose) => {
-    const { figure, stand } = meshOf(kind);
+    const { figure, stand, bind, positions, index } = meshOf(kind);
     // 全身人台的姿势由上身、下身两个预设相加：手肘、膝窝同时弯起
     const anglesOf = (id: string) => id.split('+').map(torsoAnglesById).reduce((a, b) => a.map((v, i) => v + b[i]));
     const frames = (id: string) => torsoForwardKinematics(torsoPoseFromAngles(id === 'stand' ? stand : anglesOf(id), createTorsoPose()), createFrames(figure));
-    const room = { crevice: 0.005, underfoot: 0.012 }, from = frames('stand'), to = frames(pose);
+    const room = { crevice: 0.005, underfoot: 0.012, wrapped: wrappedLimbs(bind, positions, index) }, from = frames('stand'), to = frames(pose);
     const field = new BodyField(figure, room);
     field.move(new BodyShape(figure, room).setPose(from).setPose(to), 0);
     const ends = [from, to].map((pose) => new BodyShape(figure, room).setPose(pose));

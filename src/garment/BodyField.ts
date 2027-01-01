@@ -7,7 +7,7 @@ import { TORSO_JOINT_COUNT } from '../torso/skeleton';
 /** 以 4 字节为单位，与 body.wgsl 的 Body 逐项对应 */
 const PRESS = 6, FOLD = 4, PRIMITIVE = 20, HINGE = 8;
 const MAX_PRESSES = 3, MAX_FOLDS = 4;
-const PRESSES = 4, FOLDS = PRESSES + MAX_PRESSES * PRESS, PRIMITIVES = FOLDS + MAX_FOLDS * FOLD + 2;
+const PRESSES = 4, FOLDS = PRESSES + MAX_PRESSES * PRESS, WRAPPED = FOLDS + MAX_FOLDS * FOLD, PRIMITIVES = WRAPPED + 2;
 const POSES = PRIMITIVES + MAX_PARTS * PRIMITIVE;
 const POSE = TORSO_JOINT_COUNT * 12 + MAX_FOLDS * HINGE;
 /** 没有平切的基本形：切面远在外面 */
@@ -26,6 +26,7 @@ export class BodyField {
     words[0] = figure.primitives.length;
     floats[1] = room.crevice;
     floats[3] = room.underfoot;
+    words.set(toWords(room.wrapped ?? 0), WRAPPED);
     parts.presses.forEach(({ one, other, joined }, i) => words.set([one, other, joined].flatMap(toWords), PRESSES + PRESS * i));
     folds.forEach(({ proximal, distal }, i) => words.set([proximal, distal].flatMap(toWords), FOLDS + FOLD * i));
     figure.primitives.forEach((primitive, i) => {

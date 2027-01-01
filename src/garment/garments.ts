@@ -40,6 +40,11 @@ export interface Weave {
   shear: number;
 }
 
+/** 折痕锐度为 1 时，小弯折下的刚度是锐度为 0 时的四倍。 */
+export function bendingRigidity({ rigidity, sharpness }: Fabric): number {
+  return rigidity * 4 ** sharpness;
+}
+
 export interface Fabric {
   /** 面密度（kg/m²） */
   density: number;
@@ -52,6 +57,8 @@ export interface Fabric {
    * 即一条布水平伸出多长才开始垂下：府绸约 3cm，呢料、羽绒服更长
    */
   rigidity: number;
+  /** 易留折痕的布在屈服后软化。回弹面料按曲率储存弯曲能，不发生屈服。 */
+  bending?: 'yielding' | 'elastic';
   /** 折痕锐度（0~1）：0 时弯折散成圆滚滚的弧（呢料），1 时面是平的、弯折集中成一道棱（浆过的府绸）；规律见 ClothSolver */
   sharpness: number;
   /**
@@ -364,7 +371,8 @@ export function tunedFabric({ fabric }: GarmentSpec, { stiffness, sharpness }: F
  * 剪切取洗用过的纯棉床单实测的平均 0.85 gf/(cm·°)，合 48 N/m。再硬，举手时肩上的布斜着挤不开，皱得比网格还细。
  * 摩擦取棉平布对光滑表面实测的 0.15（人台不是皮肤）。袖子宽大，再涩就会被手臂带着拧过去，自己坠不回来。
  */
-const yukataCloth: Fabric = { density: 0.11, stretch: { weft: 1600, warp: 2400, shear: 48 }, rigidity: 7.5e-6, sharpness: 0.4, thickness: 0.0035, layerGap: 0.0025, friction: 0.15, damping: 3 };
+const softWeave: Weave = { weft: 1600, warp: 2400, shear: 48 };
+const yukataCloth: Fabric = { density: 0.11, stretch: softWeave, rigidity: 7.5e-6, sharpness: 0.4, thickness: 0.0035, layerGap: 0.0025, friction: 0.15, damping: 3 };
 
 /**
  * 大袖衫的厚绸：照穿着照里袖子成片垂下、褶子宽而长的样子选的，没有找到实物的克重和 KES 实测。
@@ -385,12 +393,12 @@ const FABRICS: Record<GarmentKind, Fabric> = {
   pleated: { density: 0.22, stretch: 1e-7, rigidity: 2.4e-5, sharpness: 0.5, thickness: 0.0018, friction: 0.3, damping: 2, searchInterval: 3 },
   // 人造丝、薄羊毛：软而垂，褶从腰一直流到裙摆
   skirt: { density: 0.2, stretch: 1e-7, rigidity: 8e-6, sharpness: 0.15, thickness: 0.003, friction: 0.35, damping: 2 },
-  // 精纺毛料：沿裤长吸收屈髋时的细褶，横向保留裤管的围度。
-  trousers: { density: 0.28, stretch: 1e-7, warpCompression: 12.5, rigidity: 1e-5, sharpness: 0.45, thickness: 0.0025, friction: 0.25, damping: 3 },
+  // 精纺毛料沿直丝较易受压，横向保留裤管的围度。弯曲后回弹，避免屈服软化把整道褶子集中到单条网格边。
+  trousers: { density: 0.28, stretch: softWeave, warpCompression: 3.5, rigidity: 1e-5, bending: 'elastic', sharpness: 0.45, thickness: 0.0025, friction: 0.25, damping: 3 },
   // 比府绸硬一倍，略高于棉平布实测的上限：布自然弯折约 2.4cm，比网格宽。再软，肘弯里的褶子细过网格，挤成一个尖点
   yukata: { ...yukataCloth, rigidity: 1.5e-5 },
   daxiushan: heavySilk,
-  // 蹲、跪时大腿把竖向的布挤到腰头下，细皱比网格还密，与西裤一样由经向受压吸收
+  // 蹲、跪时大腿把竖向的布挤到腰头下，细皱比网格还密，由经向受压吸收
   yukataSkirt: { ...yukataCloth, stretch: 1e-7, warpCompression: 12.5 },
 };
 
@@ -408,7 +416,7 @@ export const FINISHES: Record<GarmentKind, FabricFinish> = {
   pleated: { roughness: 0.8, sheen: 0.4, sheenRoughness: 0.6, specularIntensity: 0.2, clearcoat: 0, clearcoatRoughness: 0 },
   // 垂坠的薄料：有一层柔和的光
   skirt: { roughness: 0.6, sheen: 0.5, sheenRoughness: 0.4, specularIntensity: 0.35, clearcoat: 0, clearcoatRoughness: 0 },
-  trousers: { roughness: 0.82, sheen: 0.5, sheenRoughness: 0.6, specularIntensity: 0.18, clearcoat: 0, clearcoatRoughness: 0 },
+  trousers: { color: '#444b68', roughness: 0.82, sheen: 0.2, sheenRoughness: 0.8, specularIntensity: 0.18, clearcoat: 0, clearcoatRoughness: 0 },
   yukata: cottonFinish,
   // 生丝织的罗：柔和的丝光，没有绒毛
   daxiushan: { roughness: 0.5, sheen: 0.35, sheenRoughness: 0.3, specularIntensity: 0.4, clearcoat: 0, clearcoatRoughness: 0 },
@@ -688,11 +696,11 @@ const trousers: TrousersSpec = {
   rise: 0.006,
   // 参考 MakeHuman Suits 01 双排扣正装的裤片截面，围度按人台和屈膝余量调整。
   leg: { thigh: [0.089, 0.1], knee: [0.081, 0.09], hem: [0.067, 0.079] },
-  hem: -0.055,
+  hem: 0,
   crease: 0.8 * RIGHT_ANGLE,
   cell: 0.017,
-  // 膝弯处转得很急，再粗布就从腿里斜穿过去
-  coarsest: 0.023,
+  // 性能档保留约一半面布点，给屈膝时的布层接触留出分辨率。面料软硬不决定网格密度。
+  coarsest: 0.025,
   fabric: FABRICS.trousers,
   quilting: null,
 };

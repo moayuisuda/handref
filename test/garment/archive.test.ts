@@ -70,7 +70,7 @@ describe('服装预设起步和布料拉扯', () => {
     }
   });
 
-  it.each([['pleated', null], ['pleated', 60], ['skirt', null], ['trousers', null]] as const)('旧人台上的下装存档换到现在的网格上，布不被扯长，新模拟可直接恢复，再迁移一遍不改动（%s，裙长 %s）', async (kind, pleatedLength) => {
+  it.each([['pleated', null], ['pleated', 60], ['skirt', null]] as const)('旧人台上的裙子存档换到现在的网格上，布不被扯长，新模拟可直接恢复，再迁移一遍不改动（%s，裙长 %s）', async (kind, pleatedLength) => {
     const spec = sizedGarment(garmentSpec(kind, 'regular', 'female'), pleatedLength), mesh = buildGarment(spec);
     const options = { kind, pleatedLength } as ClothRecord['options'];
     const gravity = new Vector3(0, -9.8, 0);

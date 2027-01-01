@@ -1,8 +1,7 @@
 import { bisect } from '../math/bisect';
 import type { Measure, Paper, PaperLine as Line } from './draft';
 import type { SleeveSpec, TopSpec } from './garments';
-
-type XY = [number, number];
+import { bezier, straight, trace, type XY } from './paperCurve';
 
 /** 成衣从中线到侧缝的净尺寸（米）。胸省角以弧度计，闭合后两条省边共用一排布点。 */
 export interface ShirtBlock {
@@ -14,40 +13,6 @@ export interface ShirtBlock {
   /** 前肩斜角（弧度）和前袖窿向内挖深的量（米）。 */
   slope: number;
   scoop: number;
-}
-
-function straight([x, y]: XY, [u, v]: XY): Line {
-  return (t) => [x + t * (u - x), y + t * (v - y)];
-}
-
-/** 曲线按弧长配对，缝合时各段吃势均匀。 */
-function trace(at: (t: number) => XY) {
-  const n = 64;
-  const distances = [0];
-  let prev = at(0);
-  for (let i = 1; i <= n; i++) {
-    const p = at(i / n);
-    distances.push(distances[i - 1] + Math.hypot(p[0] - prev[0], p[1] - prev[1]));
-    prev = p;
-  }
-  const length = distances[n];
-  return {
-    length,
-    point(t: number) {
-      const d = length * t;
-      let i = 1;
-      while (i < n && distances[i] < d) i++;
-      return at((i - 1 + (d - distances[i - 1]) / (distances[i] - distances[i - 1])) / n);
-    },
-  };
-}
-
-function bezier(a: XY, b: XY, c: XY, d: XY) {
-  return trace((t) => {
-    const r = 1 - t;
-    const at = (i: number) => r ** 3 * a[i] + 3 * r * r * t * b[i] + 3 * r * t * t * c[i] + t ** 3 * d[i];
-    return [at(0), at(1)];
-  });
 }
 
 /** 一片袖。按前后袖窿总长反求袖山高，肩点按前袖窿长分配，不强置在袖山中心。 */
