@@ -208,8 +208,9 @@ export class BodyShape {
   private posed: TorsoFrames | null = null;
   /** 上一次 setPose 的位姿；第一次与当前相同，当作没有移动 */
   private readonly before: TorsoFrames;
-  /** 各基本形包围球的球心在当前姿态下的位置（每个 3 个数）：nearby 先用它粗筛，免去逐个基本形变换、求距离 */
-  private readonly centers: Float64Array;
+  /** 各基本形的世界球心 xyz 和扩大到当前搜索范围后的半径平方。 */
+  private readonly spheres: Float64Array;
+  private sphereReach = -1;
   /** 各基本形上的点在这一次 setPose 中移动距离的上界（米）；第一次为无穷大 */
   readonly motion: Float64Array;
   readonly folds: readonly Fold[];
@@ -225,7 +226,7 @@ export class BodyShape {
         : joint.distal;
       return { ...joint, distal, at: new Vector3(), into: new Vector3(), upper: new Vector3(), fore: new Vector3(), closed: false };
     });
-    this.centers = new Float64Array(figure.primitives.length * 3);
+    this.spheres = new Float64Array(figure.primitives.length * 4);
     this.motion = new Float64Array(figure.primitives.length).fill(Infinity);
     this.before = createFrames(figure);
   }
@@ -252,7 +253,7 @@ export class BodyShape {
         this.toRest[o + 9 + r] = rest.getComponent(r) - (m[r * 3] * P.x + m[r * 3 + 1] * P.y + m[r * 3 + 2] * P.z);
       }
     }
-    primitives.forEach((p, i) => toWorld(this.figure, frames, p.joint, p.center, center).toArray(this.centers, i * 3));
+    primitives.forEach((p, i) => toWorld(this.figure, frames, p.joint, p.center, center).toArray(this.spheres, i * 4));
     for (const fold of this.folds) bendFold(fold, frames);
     return this;
   }
@@ -268,16 +269,16 @@ export class BodyShape {
     return this.before;
   }
 
-  /** 从 from（默认当前姿态）换到 frames，人台上的点移动距离的上界（米） */
+  /**
+   * 从 from（默认当前姿态）换到 frames，人台上的点大约移动多远（米），用来定换姿势的快慢。
+   * 有意估得比 travel 宽松，给布留出滑开的时间。腿折起时关节与脚尖会朝相反方向走，所以下身按包围球心计算
+   */
   travelTo(frames: TorsoFrames, from = this.pose): number {
-    if (!this.figure.grounded) return this.figure.primitives.reduce((max, p) => Math.max(max, this.travel(p, from, frames)), 0);
-    return this.figure.primitives.reduce((max, part) => {
-      // 以基本形的包围球心计算平移，旋转只需计球半径。腿折起时关节与脚尖会朝相反方向走。
-      const { joint, radius } = part;
-      const offset = rest.subVectors(part.center, this.figure.rest[joint]);
-      center.copy(offset).applyQuaternion(from.q[joint]).add(from.p[joint]);
-      offset.applyQuaternion(frames.q[joint]).add(frames.p[joint]);
-      return Math.max(max, center.distanceTo(offset) + radius * angleBetween(from.q[joint], frames.q[joint]));
+    const { figure } = this;
+    return figure.primitives.reduce((max, { joint, center: at, radius }) => {
+      const turn = angleBetween(from.q[joint], frames.q[joint]);
+      if (!figure.grounded) return Math.max(max, frames.p[joint].distanceTo(from.p[joint]) + turn * (at.distanceTo(figure.rest[joint]) + radius));
+      return Math.max(max, toWorld(figure, frames, joint, at, center).distanceTo(toWorld(figure, from, joint, at, facing)) + turn * radius);
     }, 0);
   }
 
@@ -402,16 +403,28 @@ export class BodyShape {
   private nearby(x: number, y: number, z: number, reach: number): PartSet {
     const { primitives } = this.figure;
     let mask: PartSet = 0;
-    const c = this.centers;
-    for (let i = 0; i < primitives.length; i++) {
-      const p = primitives[i];
+    const c = this.spheres;
+    // 同一批细分顶点的查找范围相同。转动骨骼只改变球心，不改变半径。
+    if (reach !== this.sphereReach) {
+      this.sphereReach = reach;
+      for (let i = 0; i < primitives.length; i++) {
+        const p = primitives[i], far = p.radius + reach + p.blend;
+        c[4 * i + 3] = far * far;
+      }
+    }
+    for (let i = 0, o = 0; i < primitives.length; i++, o += 4) {
       // 粗筛：离包围球超过 reach + blend 的基本形，到它的距离只会更远
-      const dx = x - c[i * 3], dy = y - c[i * 3 + 1], dz = z - c[i * 3 + 2];
-      const far = p.radius + reach + p.blend;
-      if (dx * dx + dy * dy + dz * dz > far * far) continue;
+      const dx = x - c[o], dy = y - c[o + 1], dz = z - c[o + 2];
+      if (dx * dx + dy * dy + dz * dz > c[o + 3]) continue;
+      const p = primitives[i], limit = reach + p.blend;
       this.restPoint(p.joint, x, y, z, rest);
+      // 椭球距离已取包围盒距离作下界。任一轴超出范围就无需求完整距离。
+      if (p.shape.kind !== 'cone') {
+        const { c, r } = p.shape;
+        if (Math.abs(rest.x - c.x) - r.x > limit || Math.abs(rest.y - c.y) - r.y > limit || Math.abs(rest.z - c.z) - r.z > limit) continue;
+      }
       const d = primitiveDistance(p, rest.x, rest.y, rest.z);
-      if (d <= reach + p.blend) {
+      if (d <= limit) {
         mask += PART[i];
         parts[i] = d;
       }
@@ -424,9 +437,17 @@ export class BodyShape {
     return this.motion.every((travel) => travel === 0);
   }
 
-  /** 人台上的点在这一次 setPose 中移动距离的上界（米） */
-  get moved(): number {
-    return this.motion.reduce((max, travel) => Math.max(max, travel), 0);
+  /** 整个人台在这一次 setPose 中一起移动的位移：各部位位移范围的正中，相对它各部位走得最少 */
+  get drift(): Vector3 {
+    const { figure, last, pose } = this, range = new Box3();
+    for (const { joint, center: at } of figure.primitives) range.expandByPoint(toWorld(figure, pose, joint, at, center).sub(toWorld(figure, last, joint, at, facing)));
+    return range.getCenter(new Vector3());
+  }
+
+  /** 除去一起移动的 drift，人台上的点在这一次 setPose 中移动距离的上界（米） */
+  strayed(drift: Vector3): number {
+    const { figure, last, pose } = this;
+    return figure.primitives.reduce((max, p) => Math.max(max, this.travel(p, last, pose, drift)), 0);
   }
 
   /** 有符号距离。梯度的各次采样沿用原来的集合，保持参与平滑合并的基本形一致。 */
@@ -439,7 +460,10 @@ export class BodyShape {
   limitInset(x: number, y: number, z: number, dx: number, dy: number, dz: number, thickness: number, reach: number): number {
     const mask = this.nearby(x + dx, y + dy, z + dz, thickness + reach);
     if (!mask) return 1;
-    const end = this.combine(x + dx, y + dy, z + dz, mask);
+    // 关节挤压、夹层和地面只会让人体表面退让。连未受压的表面都碰不到，就无需再分侧。
+    const solid = this.union(mask);
+    if (solid >= thickness) return 1;
+    const end = this.combine(x + dx, y + dy, z + dz, mask, solid);
     if (end >= thickness) return 1;
     const start = this.distance(x, y, z, mask);
     // 原三角形本身已经贴体时，只允许往外移，不能进一步损失布厚。
@@ -474,6 +498,7 @@ export class BodyShape {
     for (const fold of this.folds) {
       const { at, into, closed, proximal, distal } = fold;
       if (!closed || (x - at.x) * into.x + (y - at.y) * into.y + (z - at.z) * into.z <= 0) continue;
+      if (!meets(mask, proximal) || !meets(mask, distal)) continue;
       const reach = Math.max(nearest(common(mask, proximal)), nearest(common(mask, distal)));
       if (reach < least) [best, least] = [fold, reach];
     }
@@ -481,22 +506,22 @@ export class BodyShape {
   }
 
   /** 离皮肉表面的距离：在弯起的两段之间时取两侧中近的一侧 */
-  private surface(x: number, y: number, z: number, mask: PartSet): number {
+  private surface(x: number, y: number, z: number, mask: PartSet, solid: number): number {
     const fold = this.foldAt(x, y, z, mask);
-    if (!fold) return this.union(mask);
-    const [one, other] = this.sides(fold, mask), { crevice } = this.room;
+    if (!fold) return solid;
+    const [one, other] = this.sides(fold, mask, solid), { crevice } = this.room;
     return Math.min(pressedDistance(one, other, crevice), pressedDistance(other, one, crevice));
   }
 
   /** 离弯起的关节两侧各多远，连同两侧之间平滑合并的圆角 */
-  private sides({ distal }: Fold, mask: PartSet): [number, number] {
+  private sides({ distal }: Fold, mask: PartSet, solid = this.union(mask)): [number, number] {
     const one = this.union(without(mask, distal)), other = this.union(common(mask, distal));
-    const fillet = this.union(mask) - Math.min(one, other);
+    const fillet = solid - Math.min(one, other);
     return [one + fillet, other + fillet];
   }
 
-  private combine(x: number, y: number, z: number, mask: PartSet): number {
-    let d = this.surface(x, y, z, mask);
+  private combine(x: number, y: number, z: number, mask: PartSet, solid = this.union(mask)): number {
+    let d = this.surface(x, y, z, mask, solid);
     const { crevice, underfoot } = this.room;
     if (crevice === 0) return d;
     // 膝、脚背贴地时，两面之间仍要容得下布。只裁去碰撞体伸向地面的余量，不抬高整个人台。
@@ -553,9 +578,15 @@ export class BodyShape {
     return kept.map(([joint, w]) => [joint, w / sum]);
   }
 
-  /** 姿态从 from 到 to，一个基本形上的点移动距离的上界：关节的平移 + 骨骼转过的角度 × 点到关节的最远距离 */
-  private travel({ joint, center, radius }: Primitive, from: TorsoFrames, to: TorsoFrames): number {
-    return to.p[joint].distanceTo(from.p[joint]) + angleBetween(from.q[joint], to.q[joint]) * (center.distanceTo(this.figure.rest[joint]) + radius);
+  /**
+   * 姿态从 from 到 to，一个基本形上的点除去 drift 后移动距离的上界。圆台是两端两个球的凸包，椭球在包住它的球里：
+   * 球心移动的距离 + 骨骼转过的角度 × 球的半径
+   */
+  private travel({ joint, shape }: Primitive, from: TorsoFrames, to: TorsoFrames, drift = STILL): number {
+    const { figure } = this, turn = angleBetween(from.q[joint], to.q[joint]);
+    const shift = (at: Vector3) => toWorld(figure, to, joint, at, center).sub(toWorld(figure, from, joint, at, facing)).distanceTo(drift);
+    if (shape.kind === 'cone') return Math.max(shift(shape.a), shift(shape.b)) + turn * Math.max(shape.r1, shape.r2);
+    return shift(shape.c) + turn * Math.max(shape.r.x, shape.r.y, shape.r.z);
   }
 
   private restPoint(joint: number, x: number, y: number, z: number, out: Vector3): Vector3 {
@@ -620,3 +651,4 @@ function nearest(mask: PartSet): number {
 const rest = new Vector3();
 const slope = new Vector3(), facing = new Vector3();
 const center = new Vector3();
+const STILL = new Vector3();

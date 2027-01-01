@@ -36,16 +36,24 @@ fn projectEdge(c: u32, limitOnly: bool) {
   if (r.z > 0.0) { value[e.y] -= vec4f(s * r.z, 0.0); }
 }
 
+@group(0) @binding(7) var<uniform> ranges: ConstraintBatch;
+
 // 消去两端相对速度的一部分，按质量分摊
-@compute @workgroup_size(64)
+@compute @workgroup_size(BATCH_WIDTH)
 fn dampInternal(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= range.count) { return; }
-  let c = range.start + id.x;
+  for (var i = 0u; i < ranges[0].groups; i++) {
+    if (i > 0u) { storageBarrier(); }
+    let g = ranges[i];
+    if (id.x < g.count) { dampEdge(g.start + id.x); }
+  }
+}
+
+fn dampEdge(c: u32) {
   let e = edges[c];
   let r = edgeRest[c];
   let s = (value[e.x].xyz - value[e.y].xyz) * (params.internalDamping / (r.y + r.z));
-  value[e.x] -= vec4f(s * r.y, 0.0);
-  value[e.y] += vec4f(s * r.z, 0.0);
+  if (r.y > 0.0) { value[e.x] -= vec4f(s * r.y, 0.0); }
+  if (r.z > 0.0) { value[e.y] += vec4f(s * r.z, 0.0); }
 }
 
 /** 按相反的分组顺序另解一份的位置 */

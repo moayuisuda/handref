@@ -69,8 +69,6 @@ void RE_Direct_Skin( const in IncidentLight directLight, const in vec3 geometryP
  *   - 清漆层（clearcoat）：羽绒服面料的涂层光泽，鼓包的顶上一道高光。
  */
 export interface FabricFinish {
-  /** 写实模式的染色，与布料顶点色相乘。 */
-  color?: string;
   roughness: number;
   sheen: number;
   sheenRoughness: number;
@@ -90,7 +88,7 @@ const SEAM_BUMP = 1.5;
 /** 换一种面料的质感；seams 为衣服的缝线贴图（灰度，越暗越凹），既压暗颜色也作凹凸 */
 export function finishFabric(material: MeshPhysicalMaterial, finish: FabricFinish, seams: Texture): void {
   if (material.map !== seams) material.needsUpdate = true;
-  material.setValues({ color: 0xffffff, ...finish, map: seams, bumpMap: seams, bumpScale: SEAM_BUMP });
+  material.setValues({ ...finish, map: seams, bumpMap: seams, bumpScale: SEAM_BUMP });
 }
 
 /** 明暗分区：按光照强度量化成 2 或 3 个色阶，作线稿下叠加的明暗 */

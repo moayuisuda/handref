@@ -7,22 +7,23 @@ struct Element {
   dv: vec3f, lambdaS: f32,
   alpha: vec4f, // 柔度 / (纸样面积 × 子步长²)，依次为纬、经、剪切、受压
 }
-struct WeaveRange {
-  start: u32,
-  count: u32,
-  first: u32,
-}
 @group(0) @binding(3) var<uniform> params: Params;
-@group(0) @binding(0) var<uniform> range: WeaveRange;
+@group(0) @binding(0) var<uniform> ranges: ConstraintBatch;
 @group(0) @binding(1) var<storage, read_write> x: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> elements: array<Element>;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(BATCH_WIDTH)
 fn solveWeave(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= range.count) { return; }
-  let k = range.start + id.x;
+  for (var i = 0u; i < ranges[0].groups; i++) {
+    if (i > 0u) { storageBarrier(); }
+    let g = ranges[i];
+    if (id.x < g.count) { projectWeave(g.start + id.x, g.first); }
+  }
+}
+
+fn projectWeave(k: u32, first: u32) {
   let e = elements[k];
-  let prev = select(vec3f(e.lambdaU, e.lambdaV, e.lambdaS), vec3f(0.0), range.first != 0u);
+  let prev = select(vec3f(e.lambdaU, e.lambdaV, e.lambdaS), vec3f(0.0), first != 0u);
   let a = x[e.ids.x];
   let b = x[e.ids.y];
   let c = x[e.ids.z];

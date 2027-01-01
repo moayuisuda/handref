@@ -1,7 +1,7 @@
 // 自碰撞：每子步把近于 distance 的两层布推开，并保证布面不互相穿过。
 // 各接触并行计算，推开的位移先用定点整数累加到各顶点（原子加，与先后无关，结果可重复），再取加权平均、一起移动
 
-// 按布点数直接派发，避免每轮接触求解都要间接派发。接触数可能远多于布点数，
+// 按布点数的固定倍数直接派发，避免每轮接触求解都要间接派发。接触数仍可能更多，
 // 每个线程以整个网格的线程数为步长遍历，覆盖所有已登记的接触与穿插。
 const GROUP_SIZE = 64u;
 
@@ -46,7 +46,6 @@ struct Limb {
 @group(0) @binding(21) var<storage, read> limbs: array<Limb>;
 
 /** 定点的单位：位置 10 纳米，速度 10 微米每秒 */
-const FIXED = 1e8;
 const FIXED_SPEED = 1e5;
 const FREE = 0xffffffffu;
 const NONE = 0xffffffffu;
@@ -58,6 +57,8 @@ const DRIFT = 0.2;
 const GRAZING = 0.2;
 /** 快碰到的接触在平均时最多顶这么多个间隙正常的接触，见 pushContact */
 const URGENT = 32.0;
+/** 提前排除时为单精度舍入留的余量（米） */
+const ROUNDING = 1e-5;
 
 fn accumulate(v: u32, by: vec3f, unit: f32, weight: i32) {
   let q = vec3i(round(by * unit)) * weight;
@@ -415,28 +416,44 @@ fn slipOff(a: vec4f, b: vec4f, p: vec3f, q: vec3f, r: vec3f) -> Press {
   return Press(weight, b.xyz - a.xyz, b.w);
 }
 
+// 同一子步内障碍物位置固定。每种障碍物首轮全查，之后只重查上轮有顶点收到修正的面。
+// 记录累加次数而非合位移，保留修正相抵或舍入为零的接触。
+@group(0) @binding(22) var<storage, read_write> affected: array<u32>;
+fn stillFace(f: vec3u) -> bool {
+  return substep.y != 0u && (affected[f.x] | affected[f.y] | affected[f.z]) == 0u;
+}
+
 // 手臂、腿推开布的三角形。人台平时只与布点接触（motion.wgsl）；宽大的袖子被风绷开、裙子被拽着绷在大腿上时，
 // 手臂、腿会从几个布点之间钻出去。布点已隔开一个布厚，这里只要求三角形不陷进去
 @compute @workgroup_size(GROUP_SIZE)
 fn pushLimbs(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= params.faceCount) { return; }
   let f = faces[id.x].xyz;
+  if (stillFace(f)) { return; }
   let p = x[f.x].xyz;
   let q = x[f.y].xyz;
   let r = x[f.z].xyz;
   let w = vec3f(x[f.x].w, x[f.y].w, x[f.z].w);
+  // 三角形上任一点离轴线的距离平方，不小于三个角中最近的距离平方减去最长边平方的三分之一。
+  // 大多数三角形罩在腿外，据此跳过，不必逐边求陷进多深
   let size = max(distance(p, q), distance(p, r));
+  let sag2 = max(dot(p - q, p - q), max(dot(q - r, q - r), dot(r - p, r - p))) / 3.0;
   for (var i = 0u; i < arrayLength(&limbs); i++) {
     let t = f32(substep.x) / params.substeps;
     let a = mix(limbs[i].A, limbs[i].toA, t);
     let b = mix(limbs[i].B, limbs[i].toB, t);
-    if (pointSegmentDistance(p, a.xyz, b.xyz) > max(a.w, b.w) + size) { continue; }
+    let widest = max(a.w, b.w) + ROUNDING;
+    let first = pointSegmentDistance(p, a.xyz, b.xyz);
+    if (first > widest + size) { continue; }
+    let nearest = min(first, min(pointSegmentDistance(q, a.xyz, b.xyz), pointSegmentDistance(r, a.xyz, b.xyz)));
+    if (nearest * nearest - sag2 > widest * widest) { continue; }
     var press = slipOff(a, b, p, q, r);
     if (press.depth == 0.0) { press = sinkIn(a, b, p, q, r); }
     let gap = length(press.away);
     let total = dot(w, press.weight * press.weight);
+    let at = p * press.weight.x + q * press.weight.y + r * press.weight.z;
     // 压在小腿、脚背下面的布不算陷进去，否则会被推到地面以下
-    let height = dot(press.weight, vec3f(p.y, q.y, r.y)) - params.floor;
+    let height = at.y - params.floor;
     if (press.depth <= 0.0 || height < params.underfoot || gap < 1e-9 || total == 0.0) { continue; }
     for (var k = 0u; k < 3u; k++) {
       let share = w[k] * press.weight[k];
@@ -454,6 +471,7 @@ const BOARD_STEPS = 4u;
 fn pushBoard(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= params.faceCount) { return; }
   let f = faces[id.x].xyz;
+  if (stillFace(f)) { return; }
   let corners = mat3x3f(x[f.x].xyz, x[f.y].xyz, x[f.z].xyz);
   let top = mix(params.stoolFrom, params.stoolTo, f32(substep.x) / params.substeps);
   let height = vec3f(corners[0].y, corners[1].y, corners[2].y) - top;
@@ -483,7 +501,9 @@ fn pushBoard(@builtin(global_invocation_id) id: vec3u) {
 /** 逐个三角形推离手臂、腿、坐板之后，各顶点一起移动 */
 @compute @workgroup_size(GROUP_SIZE)
 fn applyFaces(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x < params.vertexCount) { x[id.x] += vec4f(collect(id.x, FIXED), 0.0); }
+  if (id.x >= params.vertexCount) { return; }
+  affected[id.x] = u32(atomicLoad(&sum[id.x * 4u + 3u]));
+  if (affected[id.x] != 0u) { x[id.x] += vec4f(collect(id.x, FIXED), 0.0); }
 }
 
 // 共同运动是预测值。拉扯时若几层布的预测不同，推开后还需用子步起点的实际间隙检查一次。

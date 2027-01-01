@@ -72,11 +72,6 @@ export interface Fabric {
   friction: number;
   /** 速度阻尼（1/秒） */
   damping: number;
-  /**
-   * 动作再快，也至少隔这么多个子步才重新查找一次自碰撞；不填则最快每子步一次。隔得越久越省，
-   * 但两次查找之间布相对人台走不过 ClothSolver 的 MAX_TRAVEL，太久会拖慢布的下落，大风里也飘不起来
-   */
-  searchInterval?: number;
 }
 
 /**
@@ -99,6 +94,8 @@ const TROUSER_LOOPS = [0.13, 0.29, 0.41, 0.5, 0.59, 0.71, 0.87];
 /** 各种衣服共有的 */
 interface CommonSpec {
   kind: GarmentKind;
+  /** 衣身布料的底色，未染色时用本白。 */
+  clothColor?: string;
   /** 网格的边长（米）：褶子越细需要越密 */
   cell: number;
   /** 模型精度调低时，边长最多放到这么大（米）。不设就不限 */
@@ -390,7 +387,7 @@ const FABRICS: Record<GarmentKind, Fabric> = {
   // 充了绒的尼龙
   down: { density: 0.35, stretch: 1e-7, rigidity: 1.5e-4, sharpness: 0.2, thickness: 0.016, friction: 0.6, damping: 4 },
   // 混纺斜纹：褶面平整，有分量，走动时一片片摆开。多层褶裥的查找占显卡一半以上的时间，而整条裙子跟着人台走，相对移动慢，不必查得那么勤
-  pleated: { density: 0.22, stretch: 1e-7, rigidity: 2.4e-5, sharpness: 0.5, thickness: 0.0018, friction: 0.3, damping: 2, searchInterval: 3 },
+  pleated: { density: 0.22, stretch: 1e-7, rigidity: 2.4e-5, sharpness: 0.5, thickness: 0.0018, friction: 0.3, damping: 2 },
   // 人造丝、薄羊毛：软而垂，褶从腰一直流到裙摆
   skirt: { density: 0.2, stretch: 1e-7, rigidity: 8e-6, sharpness: 0.15, thickness: 0.003, friction: 0.35, damping: 2 },
   // 精纺毛料沿直丝较易受压，横向保留裤管的围度。弯曲后回弹，避免屈服软化把整道褶子集中到单条网格边。
@@ -416,7 +413,7 @@ export const FINISHES: Record<GarmentKind, FabricFinish> = {
   pleated: { roughness: 0.8, sheen: 0.4, sheenRoughness: 0.6, specularIntensity: 0.2, clearcoat: 0, clearcoatRoughness: 0 },
   // 垂坠的薄料：有一层柔和的光
   skirt: { roughness: 0.6, sheen: 0.5, sheenRoughness: 0.4, specularIntensity: 0.35, clearcoat: 0, clearcoatRoughness: 0 },
-  trousers: { color: '#444b68', roughness: 0.82, sheen: 0.2, sheenRoughness: 0.8, specularIntensity: 0.18, clearcoat: 0, clearcoatRoughness: 0 },
+  trousers: { roughness: 0.82, sheen: 0.2, sheenRoughness: 0.8, specularIntensity: 0.18, clearcoat: 0, clearcoatRoughness: 0 },
   yukata: cottonFinish,
   // 生丝织的罗：柔和的丝光，没有绒毛
   daxiushan: { roughness: 0.5, sheen: 0.35, sheenRoughness: 0.3, specularIntensity: 0.4, clearcoat: 0, clearcoatRoughness: 0 },
@@ -686,6 +683,7 @@ const skirt: FlaredSpec = {
 };
 const trousers: TrousersSpec = {
   kind: 'trousers',
+  clothColor: '#808080',
   category: 'lower',
   style: 'trousers',
   waist,

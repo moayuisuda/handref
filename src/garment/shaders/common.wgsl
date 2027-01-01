@@ -65,6 +65,10 @@ struct Params {
   warpCompression: f32,
   /** 回弹面料中线性折角在弯曲约束中的占比。 */
   sharpness: f32,
+  /** 整个人台每子步一起移动的位移，见 ClothSolver 的 pace */
+  driftX: f32,
+  driftY: f32,
+  driftZ: f32,
 }
 
 /** 一点从这次查找接触到下次查找之间预计的位移：被人台带着走的，布自己相对人台走的（可能中途停下） */
@@ -82,4 +86,12 @@ struct Range {
 /** 抓取预测和实际驱动共用同一安全行程，每步至多走半个层间距。 */
 fn gripTravel(p: Params) -> f32 {
   return min(0.5 * p.distance, p.travel / p.searchInterval);
+}
+
+// 每次派发的约束组按原来的颜色顺序存放，首项的 groups 给出本批长度。
+struct ConstraintGroup {
+  start: u32,
+  count: u32,
+  first: u32,
+  groups: u32,
 }

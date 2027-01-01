@@ -1,12 +1,15 @@
 import { BUTTON_THICKNESS, COMPRESSED_GAP, PLACKET_GAP, SHANK_LENGTH, SLOT_HALF, SLOT_RADIUS, SHANK_RADIUS } from './placket';
-import { Vector3 } from 'three';
+import { MathUtils, Vector3 } from 'three';
 import type { BodyShape, ClothRoom } from '../torso/bodyShape';
 import type { Figure } from '../torso/figures';
 import { fromWords, type PartSet } from '../torso/partSet';
 import { copyFrames, createFrames, type TorsoFrames } from '../torso/skeleton';
 import { BOARD, STOOL } from '../torso/stool';
 import { BodyField } from './BodyField';
-import { GRID_TABLE, gridBytes, SEARCH_LANES, type BoundKernel, type ClothGpu, type KernelName } from './clothGpu';
+import {
+  batchWidth, CONTACT_LANES, DISPLACEMENT_SCALE, GRID_TABLE, gridBytes, GROUPS_PER_BATCH, SEARCH_LANES, UNIFORM_STRIDE,
+  type BoundKernel, type ClothGpu, type KernelName,
+} from './clothGpu';
 import { NO_VERTEX, weaveElements, clothTopology, vertexInverseMass, type ClothPattern, type Edges, type Group, type Hinges } from './clothTopology';
 import { bendingRigidity, type Fabric } from './garments';
 import { GRIP_SPEED, MAX_SUBSTEPS, SUBSTEP, stepDuration } from './clothTime';
@@ -26,10 +29,15 @@ const MESH_SHARE = 0.45;
  */
 const CONTACT_SLACK = 0.003;
 /**
- * 布移动这么远（米）就重新找一遍可能碰到的布，最快每子步一遍（或 Fabric.searchInterval）；再快的布在两遍之间也只走这么远。
- * 查找的范围随它变大：范围大了，平整的布上相邻的格子也都算进来，接触成倍增加，反而更慢，还会超过接触缓冲容量
+ * 除去随整个人台一起移动的，布最多走这么远（米）就重新找一遍可能碰到的布，最快每子步一遍；
+ * 再快的布在两遍之间也只走这么远。查找的范围随它变大：太大则每遍要看的布太多，比多找几遍还慢
  */
-const MAX_TRAVEL = 0.004;
+const MAX_TRAVEL = 0.008;
+/**
+ * 布绷着时要找得更勤。拖动时每遍查找还要把手的拉力沿布传开（followDrag），隔得久了布会被拉长；
+ * 重铺后布从静止弹回，按速度估不出要走多远，两遍之间的行程又有限，隔得久了会一直松不开
+ */
+const TAUT_TRAVEL = 0.004;
 /** 每子步推开几遍 */
 const PUSHES = 8;
 /** 手臂、坐板推开布的三角形的遍数：相邻三角形的位移取平均，一遍推不到位 */
@@ -74,10 +82,8 @@ const COMPRESSION = 0.4;
 /** 没有地面时地面的高度（米）：低到碰不到 */
 const NO_FLOOR = -1e3;
 
-/** 各着色器的工作组大小 */
+/** 未合批的着色器工作组大小 */
 const WORKGROUP = 64;
-/** uniform 缓冲中各段的起点要对齐到 256 字节 */
-const UNIFORM_STRIDE = 256;
 
 /** 人台对各点的牵引（与 positions 同样排列） */
 export interface Anchors {
@@ -93,6 +99,8 @@ export interface Anchors {
 
 /** 已提交、结果还没采用的一帧 */
 interface Flight {
+  /** 自由点本帧最多下降多少。下帧提交时，这帧可能还没读回。 */
+  drop: number;
   /** 这一帧末人台的姿态 */
   pose: TorsoFrames;
   readback: GPUBuffer;
@@ -350,7 +358,7 @@ export class ClothSolver {
     let elapsed = 0;
     while (elapsed < RELAX_LIMIT && (this.stillMoving(dt) || this.overstretched(limit))) {
       this.anchors.carried.fill(0);
-      await this.step(dt, unloaded, body);
+      await this.land(this.submit(dt, unloaded, body, { taut: true }));
       elapsed += dt;
     }
     if (elapsed > 0) this.reset(body.pose.stool);
@@ -359,7 +367,7 @@ export class ClothSolver {
   /** 推进 dt 秒，完成后 positions 为新的位置。gravity：人体空间中的重力加速度；body：本帧姿态下的人台 */
   async step(dt: number, gravity: Vector3, body: BodyShape, grip?: Float32Array<ArrayBuffer> | 'lift'): Promise<void> {
     await this.finish();
-    await this.land(this.submit(dt, gravity, body, grip));
+    await this.land(this.submit(dt, gravity, body, { grip }));
   }
 
   /**
@@ -394,27 +402,31 @@ export class ClothSolver {
     return this.flight ? this.ahead : this.positions;
   }
 
-  private submit(dt: number, gravity: Vector3, body: BodyShape, grip?: Float32Array<ArrayBuffer> | 'lift'): Flight {
+  /** taut：布绷着，从静止弹回 */
+  private submit(dt: number, gravity: Vector3, body: BodyShape,
+    { grip, taut = false }: { grip?: Float32Array<ArrayBuffer> | 'lift'; taut?: boolean } = {}): Flight {
     const substeps = Math.round(stepDuration(dt) / SUBSTEP);
     const duration = substeps * SUBSTEP;
     const gripSpeed = grip ? GRIP_SPEED : 0;
     const rise = body.pose.stool - this.stool;
     // 有腿的人台、凳面还会顶着布走，见 bodyContact.wgsl 的 lead
     const lead = this.grounded && (rise !== 0 || !body.stationary);
-    const speed = Math.max(gripSpeed, this.speed(substeps), lead ? Math.max(body.moved, Math.abs(rise)) / duration : 0);
-    // 拖动要跟手，不受面料的查找间隔限制
-    const shortest = grip ? 1 : this.fabric.searchInterval ?? 1;
-    const interval = Math.min(Math.max(Math.floor(MAX_TRAVEL / (speed * SUBSTEP)), shortest), substeps);
-    const travel = Math.min(speed * SUBSTEP * interval + CONTACT_SLACK, MAX_TRAVEL);
-    this.upload(substeps, interval, travel, gravity, body, gripSpeed * duration);
+    const drift = body.drift;
+    const { own, led } = this.pace(duration, drift, lead ? Math.max(body.strayed(drift), Math.abs(rise)) : 0);
+    const loose = Math.max(gripSpeed, own) * SUBSTEP, together = led * SUBSTEP;
+    const most = grip || taut ? TAUT_TRAVEL : MAX_TRAVEL;
+    const interval = MathUtils.clamp(Math.floor(most / (loose + together)), 1, substeps);
+    const travel = Math.min(loose * interval + CONTACT_SLACK, most);
+    this.upload(substeps, interval, travel, together * interval, drift, gravity, body, gripSpeed * duration);
     if (grip && grip !== 'lift') this.device.queue.writeBuffer(this.buffers.grip, 0, grip);
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginComputePass();
-    const follow = !!grip || body.pose.board || lead || this.needsFollow(substeps);
+    const drop = grip || body.pose.board || lead ? Infinity : this.dropBound(substeps, interval, travel);
+    const follow = !Number.isFinite(drop) || (this.grounded && this.nearFloor(drop + (this.flight?.drop ?? 0)));
     this.findBody(pass);
     this.encode(pass, substeps, interval, follow, body.pose.board, grip && grip !== 'lift' ? 'grab' : grip);
     pass.end();
-    return this.collect(encoder, duration, body);
+    return this.collect(encoder, duration, body, drop);
   }
 
   /** 布形由 reset 给定时，不推进模拟，只求它与人台的接触 */
@@ -436,7 +448,7 @@ export class ClothSolver {
   }
 
   /** 提交，读回位置、速度与接触 */
-  private collect(encoder: GPUCommandEncoder, duration: number, body: BodyShape): Flight {
+  private collect(encoder: GPUCommandEncoder, duration: number, body: BodyShape, drop = 0): Flight {
     const { x, velocity, touched } = this.buffers;
     const readback = this.spare.pop() ?? this.createReadback();
     encoder.copyBufferToBuffer(x, 0, readback, 0, x.size);
@@ -446,7 +458,7 @@ export class ClothSolver {
     const mapped = readback.mapAsync(GPUMapMode.READ);
     // 换衣服、丢失设备会中断映射。还有人等它时由 land 抛出，没人等的不算未处理的错误。
     mapped.catch(() => {});
-    return this.flight = { readback, mapped, duration, pose: copyFrames(body.pose, createFrames(body.pose.figure)) };
+    return this.flight = { drop, readback, mapped, duration, pose: copyFrames(body.pose, createFrames(body.pose.figure)) };
   }
 
   /** 等一帧算完，写入 positions、velocity 与 touched */
@@ -485,16 +497,26 @@ export class ClothSolver {
   }
 
   /**
-   * 各点牵引全为零，又没有坐板或地面修正时，布层间传递多少次也仍为零。
-   * applyPushes 把自由点限制在每段预测行程 + 半份余量内。按每子步都重查估算
-   * 整帧最大下降量，固定点另查锚点高度。风、重力和布本身的碰撞仍正常求解。
+   * 人台静止时，lead 只会投影或衰减牵引。followTogether 用加权平均减去各点牵引，
+   * 修正量至多是最大牵引的两倍。逐对取整前连半个定点单位都不到时，传递任意次仍为零。
+   * 保留原始牵引供其余约束使用。无法排除传递时返回 Infinity，照常求解。
    */
-  private needsFollow(substeps: number): boolean {
-    const { start: positions, anchors: { carried, position } } = this;
-    const reach = substeps * (MAX_TRAVEL + CONTACT_SLACK);
-    for (let o = 0; o < positions.length; o += 3) {
-      if (carried[o] !== 0 || carried[o + 1] !== 0 || carried[o + 2] !== 0) return true;
-      if (this.grounded && (positions[o + 1] <= reach || position[o + 1] <= reach)) return true;
+  private dropBound(substeps: number, interval: number, travel: number): number {
+    const { carried } = this.anchors;
+    // 为单精度投影、加权和取整保留舍入余量。
+    const limit = (1 - Math.sqrt(2 ** -23)) * substeps / (4 * DISPLACEMENT_SCALE);
+    for (let o = 0; o < carried.length; o += 3) {
+      if (carried[o] ** 2 + carried[o + 1] ** 2 + carried[o + 2] ** 2 >= limit * limit) return Infinity;
+    }
+    // applyPushes 把自由点限制在每段查找的预测行程加半份余量内，另一半覆盖上述微小牵引。
+    return Math.ceil(substeps / interval) * (travel + CONTACT_SLACK);
+  }
+
+  /** 按最后读回的位置计入在途帧的行程。固定点由锚点定位，另查高度。 */
+  private nearFloor(reach: number): boolean {
+    const { positions, anchors: { position } } = this;
+    for (let y = 1; y < positions.length; y += 3) {
+      if (positions[y] <= reach || position[y] <= reach) return true;
     }
     return false;
   }
@@ -504,15 +526,16 @@ export class ClothSolver {
     const { passes, count, faceCount, edges } = this;
     // 同一约束各颜色组只换绑定，流水线保持不变。
     let active: GPUComputePipeline | undefined;
-    const run = ({ pipeline, group }: BoundKernel, size: number) => {
+    const run = ({ pipeline, group }: BoundKernel, size: number, width = WORKGROUP) => {
       if (active !== pipeline) {
         pass.setPipeline(pipeline);
         active = pipeline;
       }
       pass.setBindGroup(0, group);
-      pass.dispatchWorkgroups(Math.ceil(size / WORKGROUP));
+      pass.dispatchWorkgroups(Math.ceil(size / width));
     };
-    const sweep = (groups: { kernel: BoundKernel; count: number }[]) => groups.forEach(({ kernel, count }) => run(kernel, count));
+    const sweep = (groups: { kernel: BoundKernel; count: number; width?: number }[]) =>
+      groups.forEach(({ kernel, count, width }) => run(kernel, count, width));
     const grabbed = drive === 'grab';
     const woven = typeof this.fabric.stretch !== 'number';
     // 抓取约束与布面约束交替求解，每次抓取后都让布传递张力。手不能覆盖最后的抗拉结果。
@@ -539,7 +562,7 @@ export class ClothSolver {
         }
         if (s === 0) run(passes.clearCrossings, count);
         buildGrid(passes.gridVertices, count);
-        run(passes.findCrowded, count);
+        run(passes.findCrowded, SEARCH_LANES * count);
         buildGrid(passes.gridFaces, faceCount);
         // 接触守住时不会有新的穿插，漏进去的也要许多帧才退得出来，不必每次查找都把所有边和三角形求交一遍
         if (s === 0) run(passes.findCrossings, SEARCH_LANES * edgeCount);
@@ -574,21 +597,21 @@ export class ClothSolver {
       // 在逐点推离人台之后：手臂四周各点的切平面朝旁边散开，放在前面会被它们拉回去
       for (const solid of [passes.limbs, seated && passes.board]) {
         for (let k = 0; solid && k < FACE_PASSES; k++) {
-          run(solid.push[s], faceCount);
+          run(k === 0 ? solid.push[s] : solid.repeat[s], faceCount);
           run(solid.apply, count);
         }
       }
       // 放在最后：推离人台时，挤在腋下、肘窝里的布会被推到一起，先分开再推又会挤穿
-      run(passes.measureStart, count);
+      run(passes.measureStart, CONTACT_LANES * count);
       const iterations = this.grounded ? (s === 0 ? TOGETHER_FIRST : TOGETHER) : SLEEVE_PASSES;
       for (let k = 0; follow && k < iterations; k++) {
-        run(passes.followTogether, count);
+        run(passes.followTogether, CONTACT_LANES * count);
         run(passes.applyTogether[s], count);
       }
-      run(passes.boundMoves, count);
+      run(passes.boundMoves, CONTACT_LANES * count);
       run(passes.untangle, count);
       for (let k = 0; k < PUSHES; k++) {
-        run(passes.pushApart, count);
+        run(passes.pushApart, CONTACT_LANES * count);
         run(passes.applyPushes[s], count);
       }
       if (drive) {
@@ -596,14 +619,14 @@ export class ClothSolver {
         run(passes.limitDrag, count);
       }
       run(passes.updateVelocity, count);
-      run(passes.dampContacts, count);
+      run(passes.dampContacts, CONTACT_LANES * count);
       run(passes.applyDamping, count);
       sweep(passes.internalDamping);
     }
   }
 
   /** 写入这一帧的参数、锚点与人台的姿态 */
-  private upload(substeps: number, interval: number, travel: number, gravity: Vector3, body: BodyShape, reach: number): void {
+  private upload(substeps: number, interval: number, travel: number, spread: number, drift: Vector3, gravity: Vector3, body: BodyShape, reach: number): void {
     const { buffers, staging, anchors } = this;
     const { stool, board } = body.pose;
     const { queue } = this.device;
@@ -622,19 +645,19 @@ export class ClothSolver {
     this.field.move(body, reach);
     queue.writeBuffer(buffers.body, 0, this.field.data);
     if (this.limbs) queue.writeBuffer(buffers.limbs, 0, body.sweptLimbs());
-    queue.writeBuffer(buffers.params, 0, this.params(substeps, interval, travel, gravity, stool, board));
+    queue.writeBuffer(buffers.params, 0, this.params(substeps, interval, travel, spread, drift, gravity, stool, board));
     this.stool = stool;
   }
 
   /** 与 common.wgsl 的 Params 逐项对应 */
-  private params(substeps: number, interval: number, travel: number, gravity: Vector3, stool: number, board: boolean): ArrayBuffer {
+  private params(substeps: number, interval: number, travel: number, spread: number, drift: Vector3, gravity: Vector3, stool: number, board: boolean): ArrayBuffer {
     const h2 = SUBSTEP * SUBSTEP;
     const { fabric, selfDistance } = this;
     // 取布此刻的样子：拉长了的边按原长分格子会漏找，从那里穿过去
     const longest = longestEdge(this.start, this.edges.pairs);
     const { sharpness } = fabric;
-    // 两点各自移动 travel 以内，相对的移动至多两倍
-    const reach = selfDistance + CONTACT_SLACK + 2 * travel;
+    // 两点各自走 travel、被带着走 spread 以内，相对的移动至多两倍
+    const reach = selfDistance + CONTACT_SLACK + 2 * (travel + spread);
     const data = new ArrayBuffer(UNIFORM_STRIDE);
     const floats = [
       ...gravity,
@@ -667,26 +690,24 @@ export class ClothSolver {
       PLACKET_GAP, COMPRESSED_GAP, SHANK_LENGTH, this.releaseStep, RELEASE_STEPS, RELEASE_FORCE,
       BOARD.width / 2, BOARD.height / 2, BOARD.depth / 2, board ? BOARD.round : 0,
       GRIP_SPEED * SUBSTEP, this.room.underfoot, fabric.warpCompression ?? 1, sharpness,
+      drift.x / substeps, drift.y / substeps, drift.z / substeps,
     ], floats.length + 4);
     return data;
   }
 
-  /** 最快的一点的速率（米 / 秒）：布自身的、人台这一帧带着走的、布相对人台的 */
-  private speed(substeps: number): number {
+  /**
+   * 布点最快走多快（米 / 秒）：布自己相对带着它走的人台的 own，人台带着走的 led。都不算整个人台一起移动的 drift：
+   * 布和人台一起挪，层与层之间没有靠近，不必为此多找几遍接触。pushed 为人台顶着布走的距离
+   */
+  private pace(duration: number, drift: Vector3, pushed: number): { own: number; led: number } {
     const { velocity: v, anchors: { carried } } = this;
-    const duration = substeps * SUBSTEP;
-    let speed2 = 0;
+    let own = 0, led = pushed;
     for (let o = 0; o < v.length; o += 3) {
-      let own = 0, led = 0, relative = 0;
-      for (let k = o; k < o + 3; k++) {
-        const by = carried[k] / duration;
-        own += v[k] ** 2;
-        led += by ** 2;
-        relative += (v[k] - by) ** 2;
-      }
-      speed2 = Math.max(speed2, own, led, relative);
+      const x = carried[o], y = carried[o + 1], z = carried[o + 2];
+      own = Math.max(own, Math.hypot(v[o] - x / duration, v[o + 1] - y / duration, v[o + 2] - z / duration));
+      led = Math.max(led, Math.hypot(x - drift.x, y - drift.y, z - drift.z));
     }
-    return Math.sqrt(speed2);
+    return { own, led: led / duration };
   }
 
   private buffer(data: ArrayBufferView<ArrayBuffer> | number, usage = GPUBufferUsage.STORAGE): GPUBuffer {
@@ -760,6 +781,7 @@ export class ClothSolver {
       crossings: this.buffer(Math.max(MIN_CROSSINGS, edgeCount) * 8),
       counts: this.buffer(8),
       limbs: this.buffer(Math.max(this.limbs, 1) * 64),
+      affected: this.buffer(count * Uint32Array.BYTES_PER_ELEMENT),
       sum: this.buffer(perVertex),
       bound: this.buffer(new Uint32Array(count).fill(0xffffffff)),
     };
@@ -769,35 +791,58 @@ export class ClothSolver {
     const { fasteners: all, open, fabric } = input;
     const { buffers, edges, hinges } = this;
     const bind = (name: KernelName, extra = {}) => this.gpu.bind(name, { ...buffers, ...extra });
-    /** 一组小的 uniform，每项 4 个整数 */
+    /** 每次派发占一个对齐的 uniform 段 */
     const uniforms = (values: number[][]) => {
       const data = new Uint32Array((values.length * UNIFORM_STRIDE) / 4);
       values.forEach((v, i) => data.set(v, (i * UNIFORM_STRIDE) / 4));
       const buffer = this.buffer(data, GPUBufferUsage.UNIFORM);
-      return values.map((_, i): GPUBufferBinding => ({ buffer, offset: i * UNIFORM_STRIDE, size: 16 }));
+      return values.map((_, i): GPUBufferBinding => ({ buffer, offset: i * UNIFORM_STRIDE, size: UNIFORM_STRIDE }));
     };
     const edgeRanges = uniforms(edges.groups.map(({ start, count }) => [start, count]));
-    const hingeRanges = uniforms(hinges.groups.map(({ start, count }) => [start, count]));
     const substeps = uniforms(Array.from({ length: MAX_SUBSTEPS }, (_, s) => [s + 1]));
+    const repeats = uniforms(Array.from({ length: MAX_SUBSTEPS }, (_, s) => [s + 1, 1]));
+    const solidPasses = (name: 'pushLimbs' | 'pushBoard') => ({
+      push: substeps.map((substep) => bind(name, { substep })),
+      repeat: repeats.map((substep) => bind(name, { substep })),
+      apply: bind('applyFaces'),
+    });
     const perGroup = (name: KernelName, groups: Group[], ranges: GPUBufferBinding[], extra = {}) =>
       groups.map(({ count }, g) => ({ kernel: bind(name, { ...extra, range: ranges[g] }), count }));
+    // storageBarrier 只同步一个工作组。大组单独派发，连续的小组按原顺序逐组同步。
+    const width = batchWidth(this.device);
+    const grouped = (name: KernelName, groups: Group[], extra = {}, first = false) => {
+      const batches: Group[][] = [];
+      for (const group of groups) {
+        const last = batches.at(-1);
+        if (last && last.length < GROUPS_PER_BATCH && last[0].count <= width && group.count <= width) last.push(group);
+        else batches.push([group]);
+      }
+      const ranges = uniforms(batches.map((batch) =>
+        batch.flatMap(({ start, count }) => [start, count, Number(first), batch.length])));
+      return batches.map((batch, i) => ({
+        kernel: bind(name, { ...extra, ranges: ranges[i] }),
+        count: Math.max(...batch.map((group) => group.count)),
+        width,
+      }));
+    };
     const membrane = () => {
       if (typeof fabric.stretch === 'number') {
         const edgesPass = perGroup('solveStretch', edges.groups, edgeRanges, { value: buffers.x });
-        return { first: edgesPass, repeat: edgesPass };
+        return { first: edgesPass, repeat: edgesPass, backward: [...edgesPass].reverse() };
       }
       // 统一两种网格的受压能量。等边三角网格在双向等量压缩 ε 时，每条边由两面共用，
       // 单位面积储能为 √3 ε² / COMPRESSION。边约束正反各施力一次，机织布在子步内累计乘子，
       // 因此按两次独立投影的小变形近似折算单位面积的抗压柔度。
       const { groups, elements } = weaveElements(input, fabric.stretch, SUBSTEP, COMPRESSION / (2 * Math.sqrt(3)));
       const storage = { elements: this.buffer(elements) };
-      const pass = (first: boolean) => {
-        const ranges = uniforms(groups.map(({ start, count }) => [start, count, Number(first)]));
-        return perGroup('solveWeave', groups, ranges, storage);
+      return {
+        first: grouped('solveWeave', groups, storage, true),
+        repeat: grouped('solveWeave', groups, storage),
+        // 反向遍历也要在分批前反转，保证批内顺序一致。
+        backward: grouped('solveWeave', [...groups].reverse(), storage),
       };
-      return { first: pass(true), repeat: pass(false) };
     };
-    const { first: stretchFirst, repeat: stretchForward } = membrane();
+    const { first: stretchFirst, repeat: stretchForward, backward: stretchBackward } = membrane();
     const mirrored = { value: buffers.x, mirrored: buffers.mirrored };
     const mirror = typeof fabric.stretch === 'number' && (fabric.warpCompression ?? 1) !== 1 ? {
       fork: bind('forkStretch', mirrored),
@@ -824,9 +869,9 @@ export class ClothSolver {
       release = { kernels: substeps.map((substep) => bind('releaseButtons', { pulls, substep })), count: open.size };
     }
     return {
-      limbs: this.limbs > 0 && { push: substeps.map((substep) => bind('pushLimbs', { substep })), apply: bind('applyFaces') },
+      limbs: this.limbs > 0 && solidPasses('pushLimbs'),
       // 布的边比坐板的厚度短时只推顶点就够：不会有边横穿坐板
-      board: this.grounded && edges.length.some((length) => length > BOARD.height) && { push: substeps.map((substep) => bind('pushBoard', { substep })), apply: bind('applyFaces') },
+      board: this.grounded && edges.length.some((length) => length > BOARD.height) && solidPasses('pushBoard'),
       buttons,
       release,
       clearCrossings: bind('clearCrossings'),
@@ -850,9 +895,9 @@ export class ClothSolver {
       mirror,
       stretchFirst,
       stretchForward,
-      stretchBackward: [...stretchForward].reverse(),
-      bends: perGroup(fabric.bending === 'elastic' ? 'solveElasticBends' : 'solveBends', hinges.groups, hingeRanges),
-      internalDamping: perGroup('dampInternal', edges.groups, edgeRanges, { value: buffers.velocity }),
+      stretchBackward,
+      bends: grouped(fabric.bending === 'elastic' ? 'solveElasticBends' : 'solveBends', hinges.groups),
+      internalDamping: grouped('dampInternal', edges.groups, { value: buffers.velocity }),
       followAnchors: bind('followAnchors'),
       followDrag: bind('followDrag'),
       transport: [...transport, ...transport.slice().reverse()],

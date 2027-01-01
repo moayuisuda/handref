@@ -1,7 +1,7 @@
 // 弯曲：相邻两个三角形的二面角趋向裁片的静止角。一次处理一组互不共用顶点的铰链
 
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<uniform> range: Range;
+@group(0) @binding(1) var<uniform> ranges: ConstraintBatch;
 @group(0) @binding(2) var<storage, read_write> x: array<vec4f>;
 /** 公共边的两端、两侧的对角顶点 */
 @group(0) @binding(3) var<storage, read> hinges: array<vec4u>;
@@ -10,20 +10,26 @@
 
 const TAU = 6.283185307179586;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(BATCH_WIDTH)
 fn solveBends(@builtin(global_invocation_id) id: vec3u) {
   solveHinge(id.x, false);
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(BATCH_WIDTH)
 fn solveElasticBends(@builtin(global_invocation_id) id: vec3u) {
   solveHinge(id.x, true);
 }
 
 // 两个入口分别编译，避免回弹模型的三角函数分支影响留痕面料的浮点运算。
 fn solveHinge(index: u32, elastic: bool) {
-  if (index >= range.count) { return; }
-  let c = range.start + index;
+  for (var i = 0u; i < ranges[0].groups; i++) {
+    if (i > 0u) { storageBarrier(); }
+    let g = ranges[i];
+    if (index < g.count) { projectHinge(g.start + index, elastic); }
+  }
+}
+
+fn projectHinge(c: u32, elastic: bool) {
   let q = hinges[c];
   let a = x[q.x];
   let b = x[q.y];
@@ -66,8 +72,9 @@ fn solveHinge(index: u32, elastic: bool) {
   }
   let denominator = a.w * dot(g0, g0) + b.w * dot(g1, g1) + p.w * dot(g2, g2) + r.w * dot(g3, g3) + hingeWeight[c].x * params.bendScale * softness;
   let s = -correction / denominator;
-  x[q.x] = vec4f(a.xyz + g0 * (a.w * s), a.w);
-  x[q.y] = vec4f(b.xyz + g1 * (b.w * s), b.w);
-  x[q.z] = vec4f(p.xyz + g2 * (p.w * s), p.w);
-  x[q.w] = vec4f(r.xyz + g3 * (r.w * s), r.w);
+  // 同一颜色的铰链可共享固定点，不能并发写回它们。
+  if (a.w > 0.0) { x[q.x] = vec4f(a.xyz + g0 * (a.w * s), a.w); }
+  if (b.w > 0.0) { x[q.y] = vec4f(b.xyz + g1 * (b.w * s), b.w); }
+  if (p.w > 0.0) { x[q.z] = vec4f(p.xyz + g2 * (p.w * s), p.w); }
+  if (r.w > 0.0) { x[q.w] = vec4f(r.xyz + g3 * (r.w * s), r.w); }
 }

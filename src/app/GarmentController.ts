@@ -113,7 +113,7 @@ export class GarmentController {
           this.drapeMesh = garment;
           return;
         }
-        this.model.wear(garment);
+        this.model.wear(garment, this.worn!.spec.clothColor);
         this.dressing = false;
         const record = loading?.record;
         if (restored && loading?.key === this.key) {
@@ -222,7 +222,7 @@ export class GarmentController {
     if (this.recalls) return;
     if (frame) {
       if (this.drapeMesh) {
-        this.model.wear(this.drapeMesh);
+        this.model.wear(this.drapeMesh, this.worn!.spec.clothColor);
         this.drapeMesh = null;
         this.dressing = false;
       }

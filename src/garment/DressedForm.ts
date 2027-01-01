@@ -180,7 +180,7 @@ export class DressedForm {
   }
 
   /** 换一件衣服 */
-  wear({ room, index, parts, uv, joints, weights, lineIds, sheet, trims }: DressedGarment): void {
+  wear({ room, index, parts, uv, joints, weights, lineIds, sheet, trims }: DressedGarment, clothColor = CLOTH_COLOR): void {
     this.body = new BodyShape(this.bound.figure, room);
     for (const mesh of [this.collar, this.buttons, this.shanks]) {
       if (!mesh) continue;
@@ -189,10 +189,10 @@ export class DressedForm {
       if (mesh instanceof InstancedMesh) mesh.dispose();
     }
     this.cloth.geometry.dispose();
-    this.cloth.geometry = surfaceGeometry(index, parts, uv, { joints, weights }, lineIds);
+    this.cloth.geometry = surfaceGeometry(index, parts, uv, { joints, weights }, lineIds, clothColor);
     this.wearing = false;
     this.seams.draw(sheet);
-    this.collar = trims.collar && skinned(collarGeometry(trims.collar), this.skeleton);
+    this.collar = trims.collar && skinned(collarGeometry(trims.collar, clothColor), this.skeleton);
     this.buttonVertices = trims.buttons;
     this.anchors = trims.anchors;
     this.buttons = trims.buttons.length ? buttonInstances(buttonGeometry(), trims.buttons.length) : null;
@@ -373,23 +373,23 @@ function setSkin(geometry: BufferGeometry, { joints, weights }: SkinWeights): vo
   geometry.setAttribute('skinWeight', new BufferAttribute(weights, INFLUENCES));
 }
 
-function collarGeometry(trim: SkinnedTrim): BufferGeometry {
+function collarGeometry(trim: SkinnedTrim, clothColor: string): BufferGeometry {
   const geometry = new BufferGeometry();
   geometry.setIndex(new BufferAttribute(trim.index, 1));
   geometry.setAttribute('position', new BufferAttribute(trim.positions.slice(), 3));
   geometry.setAttribute('uv', new BufferAttribute(trim.uv, 2));
   setSkin(geometry, trim);
   geometry.computeVertexNormals();
-  paint(geometry, CLOTH_COLOR);
+  paint(geometry, clothColor);
   geometry.setAttribute(PART_ATTRIBUTE, new BufferAttribute(new Float32Array(geometry.attributes.position.count).fill(FABRIC_ID), 1));
   return geometry;
 }
 
 /** 纽扣：半径、厚度，浮在布料外的距离（米） */
 const BUTTON_LIFT = 0.0015;
-/** 衣服都是米白：最能看清褶子的明暗。纽扣深一些（贝壳扣的灰褐），看得出扣子；皮带是棕色皮革配深色牛角扣；布腰带用灰蓝，与衣身分得开 */
+/** 衣身默认米白，配件各自着色。纽扣深一些（贝壳扣的灰褐），看得出扣子；皮带是棕色皮革配深色牛角扣；布腰带用灰蓝，与衣身分得开 */
 const CLOTH_COLOR = '#d9d4ca';
-const PART_COLORS: Record<GarmentPart['material'], string> = { cloth: CLOTH_COLOR, sash: '#8b95a3', leather: '#8a7058', horn: '#4b3f36' };
+const PART_COLORS = { sash: '#8b95a3', leather: '#8a7058', horn: '#4b3f36' };
 const BUTTON_COLOR = '#c3bcb1';
 
 function buttonGeometry(): BufferGeometry {
@@ -426,7 +426,7 @@ function shade<T extends Mesh>(mesh: T): T {
 }
 
 /** 衣服的几何体：三角形与 UV 固定，顶点逐帧更新（顶点色：材质与人台共用，颜色写在顶点上） */
-function surfaceGeometry(index: Uint32Array, parts: GarmentPart[], uv: Float32Array, skin: SkinWeights, lineIds: Float32Array): BufferGeometry {
+function surfaceGeometry(index: Uint32Array, parts: GarmentPart[], uv: Float32Array, skin: SkinWeights, lineIds: Float32Array, clothColor = CLOTH_COLOR): BufferGeometry {
   const geometry = new BufferGeometry();
   geometry.setIndex(new BufferAttribute(index, 1));
   geometry.setAttribute('uv', new BufferAttribute(uv, 2));
@@ -437,7 +437,7 @@ function surfaceGeometry(index: Uint32Array, parts: GarmentPart[], uv: Float32Ar
   const colors = new BufferAttribute(new Float32Array(size), 3), ids = new BufferAttribute(new Float32Array(uv.length / 2), 1);
   parts.forEach(({ material, start, count }, id) => {
     geometry.addGroup(start, count, material === 'cloth' || material === 'sash' ? 0 : 1);
-    const { r, g, b } = new Color(PART_COLORS[material]);
+    const { r, g, b } = new Color(material === 'cloth' ? clothColor : PART_COLORS[material]);
     for (const v of index.subarray(start, start + count)) {
       colors.setXYZ(v, r, g, b);
       ids.setX(v, id === 0 ? FABRIC_ID : id);

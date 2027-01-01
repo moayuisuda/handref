@@ -91,9 +91,14 @@ fn neighbor(k: u32) -> vec3i { return vec3i(vec3u(k % 3u, (k / 3u) % 3u, k / 9u)
 
 // 格子按最长边统一划分。短边和点只需遍历搜索球碰得到的格子。
 fn inReach(center: vec3f, cell: vec3i, size: f32, radius: f32) -> bool {
-  let d = max(abs(center - (vec3f(cell) + 0.5) * size) - 0.5 * size, vec3f(0.0));
   let reach = radius + bitcast<f32>(atomicLoad(&grid.buckets[bucketOf(cell)].radius));
-  return dot(d, d) <= reach * reach;
+  return cellDistance2(center, cell, size) <= reach * reach;
+}
+
+/** 点到一格的距离的平方，在格内为零 */
+fn cellDistance2(p: vec3f, cell: vec3i, size: f32) -> f32 {
+  let d = max(abs(p - (vec3f(cell) + 0.5) * size) - 0.5 * size, vec3f(0.0));
+  return dot(d, d);
 }
 
 fn crowded(v: u32) -> bool { return (atomicLoad(&flags[v]) & CROWDED) != 0u; }
@@ -105,8 +110,10 @@ fn apart(a: u32, b: u32) -> f32 {
   return distance(moves[a].led, moves[b].led) + max(distance(p, q), max(length(p), length(q)));
 }
 
-/** 到下次查找之前这一点最多走多远。apart(a, b) 不超过 stride(a) + stride(b)，粗筛各自放大即可，静止的布不必跟着最快的点放大 */
-fn stride(v: u32) -> f32 { return length(moves[v].led) + length(moves[v].own); }
+/** 到下次查找之前，这一点除去随整个人台一起移动的，最多走多远。apart(a, b) 不超过 stride(a) + stride(b)，粗筛各自放大即可 */
+fn stride(v: u32) -> f32 {
+  return distance(moves[v].led, vec3f(params.driftX, params.driftY, params.driftZ) * params.searchInterval) + length(moves[v].own);
+}
 
 fn faceBall(f: vec3u) -> vec4f {
   let a = x[f.x].xyz;
@@ -154,13 +161,14 @@ fn gridVertices(@builtin(global_invocation_id) id: vec3u) {
   searched[i] = x[i];
   // 穿插每帧只查一次，它的标记留给这一帧里后面几次查找
   atomicAnd(&flags[i], TANGLED);
-  enroll(i, cellOf(x[i].xyz, params.vertexCell), 0.0);
+  enroll(i, cellOf(x[i].xyz, params.vertexCell), stride(i));
 }
 
-// 粗筛：点面、边边相距 reach 时，总有一对顶点近于 reach 与最长边的 1 / √2 的斜边
+// 粗筛：点面、边边相距 reach 时，总有一对顶点近于 reach 与最长边的 1 / √2 的斜边。
+// 与后面的查找一样由一组线程分摊格内的点，只看搜索球碰得到的格子：平整处没有折过来的布，每一格都要看完
 @compute @workgroup_size(64)
 fn findCrowded(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x;
+  let i = id.x / SEARCH_LANES;
   if (i >= params.vertexCount) { return; }
   // 门襟与翻领从打版时就有交叠，不能按平整处的网格邻点剔除。
   if (restPosition[i].w <= 0.0 || i >= params.collarStart) {
@@ -169,22 +177,30 @@ fn findCrowded(@builtin(global_invocation_id) id: vec3u) {
   }
   let p = x[i].xyz;
   let home = cellOf(p, params.vertexCell);
+  let margin = params.distance + params.slack;
   let half2 = params.longestEdge * params.longestEdge / 2.0;
   for (var k = 0u; k < 27u; k++) {
-    let items = itemsIn(home + neighbor(k));
-    for (var n = 0u; n < items.count; n++) {
+    let cell = home + neighbor(k);
+    // 登记顶点时以 stride 为半径，这一格里 apart(i, j) 至多是两边 stride 之和
+    let widest = margin + stride(i) + bitcast<f32>(atomicLoad(&grid.buckets[bucketOf(cell)].radius));
+    let far2 = widest * widest + half2;
+    if (cellDistance2(p, cell, params.vertexCell) > far2) { continue; }
+    let items = itemsIn(cell);
+    for (var n = id.x % SEARCH_LANES; n < items.count; n += SEARCH_LANES) {
       let j = grid.entries[items.start + n].item;
       let d = p - x[j].xyz;
       let d2 = dot(d, d);
+      if (d2 > far2) { continue; }
       let r = (restPosition[i].xyz - restPosition[j].xyz) * max(restPosition[i].w, restPosition[j].w);
       // 同一点、平整处的邻居 r² 不大于 d²，都在这里排除；别的格子里同桶的点离得远，同样通不过后面的距离
       if (j < params.collarStart && d2 >= FOLDED * FOLDED * dot(r, r)) { continue; }
-      let reach = params.distance + params.slack + apart(i, j);
+      let reach = margin + apart(i, j);
       if (d2 <= reach * reach + half2) {
         atomicOr(&flags[i], CROWDED);
         return;
       }
     }
+    if (crowded(i)) { return; }
   }
 }
 

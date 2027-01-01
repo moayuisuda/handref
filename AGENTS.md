@@ -12,6 +12,7 @@ HandRef is a Vite and TypeScript application. The browser, Tauri app, and Androi
 
 ## Verification and releases
 
+- Before timing cloth on the GPU, check for concurrent HandRef Vitest runs and benchmarks. Stop conflicting runs directly after verifying their project and process tree, then confirm they exited. Leave unrelated processes alone. Discard measurements taken under contention and rerun the comparison serially.
 - While iterating, run only the affected test file, such as `npx vitest run test/garment/sleeves`, and narrow it with `-t` when possible. Run `npm run test:cloth` once the change is settled, not after every edit.
 - Vitest runs files in parallel but the tests within a file one by one. Add garment tests to the matching file in `test/garment/`, and split a file that becomes the slowest. Dress garments through `standUp` so that a file simulates each standing shape once.
 - Before handing over a change, run `npm run typecheck:tools`, `npm run build`, and the tests for the affected features. Run GPU tests and benchmarks locally on supported hardware. Follow [the evaluation guide](bench/README.md) for data requirements.

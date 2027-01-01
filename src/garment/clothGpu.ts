@@ -4,7 +4,7 @@ import body from './shaders/body.wgsl?raw';
 import bodyContact from './shaders/bodyContact.wgsl?raw';
 import button from './shaders/button.wgsl?raw';
 import bend from './shaders/bend.wgsl?raw';
-import common from './shaders/common.wgsl?raw';
+import shared from './shaders/common.wgsl?raw';
 import contactFind from './shaders/contactFind.wgsl?raw';
 import contactGeometry from './shaders/contactGeometry.wgsl?raw';
 import contactSolve from './shaders/contactSolve.wgsl?raw';
@@ -17,7 +17,21 @@ import stretch from './shaders/stretch.wgsl?raw';
 
 /** 每个点或边分摊桶内图元的线程数，调度和着色器共享。 */
 export const SEARCH_LANES = 16;
+/** 逐对处理接触时每个布点派几个线程。接触数常是布点数的十几倍，线程太少时各自要串行等好几对的读取。 */
+export const CONTACT_LANES = 8;
 export const GRID_TABLE = 16384;
+/** 接触位移以 10 纳米为单位逐对取整。 */
+export const DISPLACEMENT_SCALE = 1e8;
+/** uniform 偏移按 256 字节对齐，每个约束组占四个 u32。 */
+export const UNIFORM_STRIDE = 256;
+export const GROUPS_PER_BATCH = UNIFORM_STRIDE / (4 * Uint32Array.BYTES_PER_ELEMENT);
+
+// common.wgsl 也供独立的人台距离场使用，依赖批次容量的声明只在布料程序中拼入。
+const common = shared + 'alias ConstraintBatch = array<ConstraintGroup, GROUPS_PER_BATCH>;\n';
+
+export function batchWidth({ limits }: GPUDevice): number {
+  return Math.min(limits.maxComputeWorkgroupSizeX, limits.maxComputeInvocationsPerWorkgroup);
+}
 
 /** 对应 contactFind.wgsl 的 Grid，含一个分配计数器，Bucket 与 Entry 各占三个 u32。 */
 export function gridBytes(capacity: number): number {
@@ -27,7 +41,7 @@ export function gridBytes(capacity: number): number {
 /** 人台的距离场（BodyField.ts 写入数据） */
 export const field = `const JOINTS = ${TORSO_JOINT_COUNT}u;\nconst MAX_PARTS = ${MAX_PARTS}u;\n` + body;
 
-const bendBindings = ['params', 'range', 'x', 'hinges', 'hingeWeight'] as const;
+const bendBindings = ['params', 'ranges', 'x', 'hinges', 'hingeWeight'] as const;
 
 /** 各着色器的入口与它用到的变量；绑定的编号取自着色器里的声明 */
 const PROGRAMS = [
@@ -55,7 +69,7 @@ const PROGRAMS = [
       forkStretch: ['params', 'value', 'mirrored'],
       mergeStretch: ['params', 'value', 'mirrored'],
       transport: ['range', 'value', 'edges', 'edgeRest', 'x'],
-      dampInternal: ['params', 'range', 'value', 'edges', 'edgeRest'],
+      dampInternal: ['params', 'ranges', 'value', 'edges', 'edgeRest'],
     },
   },
   {
@@ -65,7 +79,7 @@ const PROGRAMS = [
       releaseButtons: ['params', 'x', 'pulls', 'substep', 'velocity'],
     },
   },
-  { code: common + weave, kernels: { solveWeave: ['params', 'range', 'x', 'elements'] } },
+  { code: common + weave, kernels: { solveWeave: ['params', 'ranges', 'x', 'elements'] } },
   { code: common + bend, kernels: { solveBends: bendBindings, solveElasticBends: bendBindings } },
   {
     code: common + contactGeometry + `\nconst TABLE = ${GRID_TABLE}u;\nconst SEARCH_LANES = ${SEARCH_LANES}u;\n` + contactFind,
@@ -85,7 +99,7 @@ const PROGRAMS = [
     },
   },
   {
-    code: common + support + contactGeometry + contactSolve,
+    code: common + support + contactGeometry + `const FIXED = ${DISPLACEMENT_SCALE}.0;\n` + contactSolve,
     kernels: {
       followDrag: ['params', 'x', 'velocity', 'led', 'carried'],
       sweepDrag: ['x', 'previous', 'contacts', 'counts', 'sum', 'gapAtStart', 'separationAtStart', 'carried'],
@@ -100,9 +114,9 @@ const PROGRAMS = [
       applyPushes: ['params', 'x', 'previous', 'led', 'sum', 'bound', 'searched', 'moves', 'substep'],
       dampContacts: ['params', 'x', 'contacts', 'counts', 'sum', 'touching', 'velocity', 'restPosition'],
       applyDamping: ['params', 'sum', 'velocity', 'bound'],
-      pushLimbs: ['params', 'x', 'sum', 'faces', 'limbs', 'substep'],
-      pushBoard: ['params', 'x', 'sum', 'faces', 'substep'],
-      applyFaces: ['params', 'x', 'sum'],
+      pushLimbs: ['params', 'affected', 'x', 'sum', 'faces', 'limbs', 'substep'],
+      pushBoard: ['params', 'affected', 'x', 'sum', 'faces', 'substep'],
+      applyFaces: ['params', 'affected', 'x', 'sum'],
     },
   },
 ] as const satisfies { code: string; kernels: Record<string, readonly string[]> }[];
@@ -173,9 +187,10 @@ export class ClothGpu {
 
   private static async compile(device: GPUDevice): Promise<ClothGpu> {
     const kernels = new Map<string, Kernel>();
+    const constants = `const BATCH_WIDTH = ${batchWidth(device)}u;\nconst GROUPS_PER_BATCH = ${GROUPS_PER_BATCH}u;\n`;
     await Promise.all(
       PROGRAMS.flatMap(({ code, kernels: entries }) => {
-        const module = device.createShaderModule({ code });
+        const module = device.createShaderModule({ code: constants + code });
         const numbers = new Map(Array.from(code.matchAll(/@binding\((\d+)\) var<[^>]+> (\w+)/g), ([, binding, name]) => [name, Number(binding)]));
         return Object.entries(entries).map(async ([entryPoint, names]) => {
           const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } });
