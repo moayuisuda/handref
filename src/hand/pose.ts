@@ -42,6 +42,8 @@ export interface ThumbParams {
   lift: number;
   /** 掌指关节 + 指间关节屈曲 */
   curl: number;
+  /** 腕掌关节绕拇指长轴的旋转，正值让指腹转向其余四指 */
+  twist: number;
 }
 
 export interface PoseParams {
@@ -83,6 +85,7 @@ export function anglesFromParams(params: PoseParams): JointAngles {
   const [meta, prox, distal] = FINGER_CHAINS.thumb.map(jointIndex);
   set(meta, 0, t.lift);
   set(meta, 1, t.across);
+  set(meta, 2, t.twist);
   set(prox, 0, t.curl * THUMB_MCP_SHARE);
   set(distal, 0, t.curl);
   return angles;

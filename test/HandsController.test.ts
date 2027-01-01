@@ -198,7 +198,7 @@ describe('HandsController', () => {
     const DEPTH_ERROR = 1.067;
     const TILT = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), MathUtils.degToRad(20));
     const finger = { base: 15, curl: 0, spread: 12 };
-    const angles = anglesFromParams({ thumb: { across: -10, lift: 0, curl: 0 }, index: finger, middle: finger, ring: finger, pinky: finger });
+    const angles = anglesFromParams({ thumb: { across: -10, lift: 0, curl: 0, twist: 0 }, index: finger, middle: finger, ring: finger, pinky: finger });
     const hand = new HandModel(asset, new MeshBasicMaterial(), 'right');
     hand.applyPose(poseFromAngles(asset.rig, angles, createPose(asset.rig)));
     // 手指朝 +X、手背朝 -Z（掌心朝镜头）

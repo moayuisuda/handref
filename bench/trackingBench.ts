@@ -344,7 +344,7 @@ interface Interaction {
  */
 const INTERLACE_FINGER = { base: 15, curl: 0, spread: 12 };
 const INTERLACE_HAND = anglesFromParams({
-  thumb: { across: -10, lift: 0, curl: 0 },
+  thumb: { across: -10, lift: 0, curl: 0, twist: 0 },
   index: INTERLACE_FINGER,
   middle: INTERLACE_FINGER,
   ring: INTERLACE_FINGER,

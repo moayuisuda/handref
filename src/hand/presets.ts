@@ -4,7 +4,7 @@ import { anglesFromParams, type FingerParams, type PoseParams, type ThumbParams 
 import type { LongFinger } from './skeleton';
 
 const f = (base: number, curl: number, spread = 0): FingerParams => ({ base, curl, spread });
-const t = (across: number, lift: number, curl: number): ThumbParams => ({ across, lift, curl });
+const t = (across: number, lift: number, curl: number, twist = 0): ThumbParams => ({ across, lift, curl, twist });
 const all = (finger: FingerParams) => ({ index: finger, middle: { ...finger }, ring: { ...finger }, pinky: { ...finger } });
 
 /**
@@ -61,10 +61,14 @@ export const POSE_PRESETS: readonly PosePreset[] = [
     params: { thumb: t(35, 12, -4), index: f(42, 55), middle: f(48, 56, 2), ring: f(58, 66, 4), pinky: f(66, 76, 6) },
   },
   { id: 'claw', params: { thumb: t(8, 22, 40), ...all(f(4, 84, 10)) } },
-  { id: 'grip', params: { thumb: t(10, 46, 12), ...all(f(46, 56, 0)) } },
+  // 握杯、握笔的角度由数值搜索得出，指腹贴着直径 7 厘米的杯子、8 毫米的笔，条件见 test/joints.test.ts
+  {
+    id: 'grip',
+    params: { thumb: t(2, 34, 35, 30), index: f(21, 41, 2), middle: f(36, 41), ring: f(33, 37), pinky: f(23, 32, 2) },
+  },
   {
     id: 'pen',
-    params: { thumb: t(16, 40, 24), index: f(36, 30), middle: f(46, 56), ring: f(62, 82), pinky: f(72, 92) },
+    params: { thumb: t(24, 9, 22), index: f(53, 50, -12.5), middle: f(66, 48, 1), ring: f(62, 74), pinky: f(68, 78) },
   },
   { id: 'knife', params: { thumb: t(26, 2, 12), ...all(f(0, 0, -3)) } },
 ];

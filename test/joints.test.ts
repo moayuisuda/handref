@@ -69,4 +69,28 @@ describe('关节角度', () => {
     expect(results.length).toBeGreaterThan(0);
     expect(results).toEqual(results.map(({ id }) => ({ id, tip: true, distal: true, proximal: true, apart: true })));
   });
+
+  it('握笔时三指末节围拢在一支笔周围，握杯时拇指隔着杯子与食指、中指相对', async () => {
+    const asset = await loadTestAsset();
+    const capsules = handCapsules(measureGirth(asset));
+    const axes = new CapsuleAxes(capsules);
+    const tip = (finger: 'thumb' | 'index' | 'middle') => capsules.findIndex((c) => c.joint === jointIndex(FINGER_CHAINS[finger].at(-2)!));
+    const q = Array.from({ length: JOINT_COUNT }, () => new Quaternion());
+    const p = Array.from({ length: JOINT_COUNT }, () => new Vector3());
+    /** 拇指末节到食指、中指末节的表面距离，毫米 */
+    const gaps = (id: string) => {
+      forwardKinematics(asset.rig, poseFromAngles(asset.rig, anglesFromParams(POSE_PRESETS.find((preset) => preset.id === id)!.params), createPose(asset.rig)), q, p);
+      axes.update(p);
+      return (['index', 'middle'] as const).map((finger) => surfaceDistance(axes, tip('thumb'), axes, tip(finger)) * 1000);
+    };
+    // 三指围着笔杆，拇指和食指的指尖在笔的同一侧挨着
+    for (const gap of gaps('pen')) {
+      expect(gap).toBeGreaterThan(-1.5);
+      expect(gap).toBeLessThan(12);
+    }
+    for (const gap of gaps('grip')) {
+      expect(gap).toBeGreaterThan(45);
+      expect(gap).toBeLessThan(72);
+    }
+  });
 });
