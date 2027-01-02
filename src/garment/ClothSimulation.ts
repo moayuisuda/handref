@@ -10,6 +10,7 @@ import { SKIRT_STRETCH } from './skirtDrape';
 import { poseArrays, readPose, type ClothShape, type ClothGrab } from './clothProtocol';
 import type { ClothGpu } from './clothGpu';
 import { CollarFit } from './CollarFit';
+import { EasedShape } from './EasedShape';
 import { FINISH, GRIP_SPEED, MOTION, stepDuration } from './clothTime';
 import { GRIP_HEADER_FLOATS, type Standing } from './ClothSolver';
 import { BeltFit } from './BeltFit';
@@ -19,7 +20,7 @@ import { FrontLap } from './FrontLap';
 import type { Fabric } from './garments';
 import type { GarmentMesh } from './pattern';
 import { refineGarment, type Refinement } from './refineGarment';
-import { AT_REST, NEARLY_AT_REST, type RestRule } from './RestDetector';
+import { AT_REST, FINISHED, NEARLY_AT_REST } from './RestDetector';
 import { CALM, type WindState } from './Wind';
 import { WornCloth } from './WornCloth';
 
@@ -30,13 +31,11 @@ const BODY_REST = 2e-5;
  * 人台走得更快时衣服被硬扯过去，几层布会互相穿过。模拟跟不上画面时，一步里要走完几帧的动作，也在这里分开走
  */
 const BODY_SPEED = 2;
-/** 在细网格上只走几帧：大的形状粗网格已经摆好，只差更细的褶子 */
-const BRIEF: RestRule = { ...AT_REST, most: 8 };
 
 /**
  * 一件衣服穿在人台上的布料模拟（在 Worker 中运行，见 cloth.worker.ts）：
  * 每帧给出人台的姿态与重力，推进模拟，得到显示用的曲面。布料静止且人台不动时停止模拟。
- * 动作、吹风、拖动都在粗网格上算；停稳后换到一分为四的细网格上再走几帧，补上细褶（GarmentMesh.refined）。
+ * 动作、吹风、拖动都在粗网格上算；停稳后换到一分为四的细网格上，补上细褶再停住（GarmentMesh.refined）。
  * 显示的曲面本来就把粗网格细分一次，细网格的布点正好是那一层的顶点，所以换网格时显示的网格不变。
  * 坐标为人体空间（米）。
  */
@@ -48,6 +47,8 @@ export class ClothSimulation {
   /** 正在算的是哪一张 */
   private worn: WornCloth;
   private readonly dense: () => Finish;
+  /** 换网格前后显示的布形平滑过渡 */
+  private readonly eased = new EasedShape();
   /** 显示用的人台形体，姿态为衣服当前形状对应的姿态：stream 时比 body 晚一帧 */
   private readonly shown: BodyShape;
   /** 显示用的曲面（每次 step 返回 true 后更新） */
@@ -60,7 +61,8 @@ export class ClothSimulation {
   readonly lap: FrontLap | null;
   /** 显示顶点到细分曲面顶点的对应关系（含门襟和扣眼，独立领面接在其后）。 */
   readonly source: Uint32Array;
-  private grip: { id: number; origin: Vector3; data: Float32Array<ArrayBuffer> } | null = null;
+  /** 手抓着的那块布：抓住时在哪里，手现在把它往哪里带 */
+  private grip: { id: number; origin: Vector3; goal: Vector3; data: Float32Array<ArrayBuffer> } | null = null;
   /** 上一步有外力，风停或松手时仍需唤醒。 */
   private driven = false;
   /** 人台还要依次经过的姿态：模拟比画面慢，落后时沿着走过的路线跟上去 */
@@ -94,8 +96,8 @@ export class ClothSimulation {
     this.motion = this.worn = new WornCloth(gpu, { ...shared, mesh, collarStart, windward, rest: garment.refined ? NEARLY_AT_REST : AT_REST, tempo: { ...MOTION, iterations: mesh.iterations ?? MOTION.iterations } });
     this.dense = () => {
       const refinement = refineGarment(mesh, new Set(garment.panel), collarStart);
-      const cloth = new WornCloth(gpu, { ...shared, fabric: this.fabric, mesh: refinement.mesh, collarStart: refinement.collarStart, windward: refinement.mesh.index.subarray(0, 4 * windward.length), rest: BRIEF, tempo: FINISH });
-      return { ...refinement, cloth, left: null, source: this.surface.corresponding(refinement.mesh.index) };
+      const cloth = new WornCloth(gpu, { ...shared, fabric: this.fabric, mesh: refinement.mesh, collarStart: refinement.collarStart, windward: refinement.mesh.index.subarray(0, 4 * windward.length), rest: FINISHED, tempo: FINISH });
+      return { ...refinement, cloth, left: null, last: cloth.solver.positions.slice(), source: this.surface.corresponding(refinement.mesh.index) };
     };
     this.next = createFrames(garment.figure);
     this.shown = new BodyShape(garment.figure, this.motion.body.room).setPose(bind);
@@ -108,11 +110,12 @@ export class ClothSimulation {
     const { vertex } = this.surface.cut;
     const trim = this.lap ?? this.holes;
     this.source = trim ? Uint32Array.from([...vertex, ...trim.source]) : vertex;
-    this.updateTrims();
+    this.updateTrims(this.positions);
   }
 
-  private updateTrims(): void {
-    this.collar?.update(this.coarse);
+  /** coarse：粗网格各布点显示在哪里 */
+  private updateTrims(coarse: Float32Array): void {
+    this.collar?.update(coarse);
     this.lap?.update(this.surface);
     this.holes?.update();
   }
@@ -135,7 +138,20 @@ export class ClothSimulation {
       data[at++] = v;
       data[at++] = weight;
     }
-    return { id, origin, data };
+    return { id, origin, goal: origin.clone(), data };
+  }
+
+  /** 手移到 grab，null 为松开。返回与上一帧相比有没有变化：抓着不动时布也会停稳，停稳了就不必再算 */
+  private hold(grab: ClothGrab | null): boolean {
+    const before = this.grip;
+    if (!grab) {
+      this.grip = null;
+      return before !== null;
+    }
+    const grip = this.grip = before?.id === grab.id ? before : this.bindGrip(grab);
+    const goal = grip.origin.clone().add(new Vector3().fromArray(grab.offset)), moved = grip !== before || !goal.equals(grip.goal);
+    grip.goal.copy(goal).toArray(grip.data);
+    return moved;
   }
 
   /** 正在算的求解网格 */
@@ -158,9 +174,9 @@ export class ClothSimulation {
     return this.worn.solver.positions;
   }
 
-  /** 粗网格各布点的当前位置 */
-  private get coarse(): Float32Array {
-    return this.worn === this.motion ? this.positions : this.finish!.lower(this.positions);
+  /** 正在算的网格上的数据，取出粗网格各布点的那些 */
+  private coarse(data: Float32Array): Float32Array {
+    return this.worn === this.motion ? data : this.finish!.lower(data);
   }
 
   private get solver() {
@@ -233,6 +249,7 @@ export class ClothSimulation {
     this.route.length = 0;
     this.grip = null;
     this.driven = false;
+    this.eased.settle();
     this.rest.wake();
     this.worn.place(frames);
     this.shown.setPose(frames);
@@ -289,6 +306,7 @@ export class ClothSimulation {
     if (!worn || !finite(pose?.q, 4 * TORSO_JOINT_COUNT) || !finite(pose.p, 3 * TORSO_JOINT_COUNT) || !Number.isFinite(pose.stool)) return false;
     this.worn = worn;
     if (this.finish) this.finish.left = null;
+    if (worn !== this.motion) this.finer.last = particles.slice();
     const frames = readPose(pose, createFrames(worn.mesh.figure));
     this.resetPose(frames);
     worn.lay(particles, frames);
@@ -303,7 +321,9 @@ export class ClothSimulation {
   private refine(): void {
     const { finer, positions, body } = this;
     finer.left = positions.slice();
-    finer.cloth.lay(finer.lift(positions), body.pose);
+    finer.last = finer.lift(positions);
+    finer.cloth.lay(finer.last, body.pose);
+    this.eased.convert(finer.lift);
     this.worn = finer.cloth;
     this.rest.wake();
   }
@@ -312,7 +332,10 @@ export class ClothSimulation {
   private coarsen(): void {
     const { motion, finish, worn } = this;
     if (worn === motion) return;
-    motion.lay(finish!.left ?? this.coarse, worn.body.pose);
+    const before = finish!.lower(worn.solver.positions);
+    motion.lay(finish!.left ?? before, worn.body.pose);
+    this.eased.convert(finish!.lower);
+    this.eased.depart(before, motion.solver.positions);
     this.worn = motion;
     this.rest.wake();
   }
@@ -321,7 +344,7 @@ export class ClothSimulation {
   private async changeMesh(wind: WindState, grab: ClothGrab | null): Promise<boolean> {
     const { worn, motion, rest, body: { pose } } = this;
     const goal = this.route.at(-1) ?? pose;
-    const still = !this.driven && !wind.speed && !grab && this.body.travelTo(goal) <= BODY_REST && Math.abs(goal.stool - pose.stool) <= BODY_REST;
+    const still = !this.driven && !this.grip && !wind.speed && !grab && this.body.travelTo(goal) <= BODY_REST && Math.abs(goal.stool - pose.stool) <= BODY_REST;
     const ready = worn === motion ? this.garment.refined && still && rest.asleep && rest.awake > 0 : !still;
     if (!ready) return false;
     await this.solver.finish();
@@ -352,7 +375,7 @@ export class ClothSimulation {
   async step(gravity: Vector3, dt: number, wind: WindState = CALM, grab: ClothGrab | null = null): Promise<boolean> {
     await this.solver.finish();
     await this.changeMesh(wind, grab);
-    if (!await this.advance(gravity, dt, wind, grab)) return false;
+    if (!await this.advance(gravity, dt, wind, grab) && !this.eased.easing) return false;
     this.show(this.body.pose);
     return true;
   }
@@ -366,19 +389,27 @@ export class ClothSimulation {
     if (await this.changeMesh(wind, null)) return this.step(gravity, dt, wind);
     const moving = this.prepare(dt, wind, null);
     const landed = !moving ? await this.solver.finish() : await this.solver.stream(dt, gravity, this.body);
-    if (landed) {
-      this.rest.observe(this.positions);
-      this.show(landed);
-    }
-    return moving || landed !== null;
+    if (landed) this.observe(stepDuration(dt));
+    else if (moving || !this.eased.easing) return moving;
+    this.show(landed ?? this.body.pose);
+    return true;
   }
 
   /** 推进一帧并等它算完 */
   private async advance(gravity: Vector3, dt: number, wind: WindState, grab: ClothGrab | null): Promise<boolean> {
     if (!this.prepare(dt, wind, grab)) return false;
     await this.solver.step(dt, gravity, this.body, this.grip?.data);
-    this.rest.observe(this.positions);
+    this.observe(stepDuration(dt));
     return true;
+  }
+
+  /** 新算完一帧：看它停没停稳。细网格上的移动不直接显示，由显示的布形慢慢跟过去 */
+  private observe(duration: number): void {
+    const { rest, positions, finish, worn, eased } = this;
+    rest.observe(positions, duration);
+    if (worn !== finish?.cloth) return;
+    eased.depart(finish.last, positions);
+    finish.last.set(positions);
   }
 
   /** 人台走到这一帧的姿态，求出它对布的牵引、风与抓取。布料已静止、不必模拟时返回 false */
@@ -392,7 +423,7 @@ export class ClothSimulation {
     while (route.length > 1 && body.travelTo(route[0]) <= BODY_REST) route.shift();
     const frames = route[0];
     const travel = body.travelTo(frames);
-    const driven = wind.speed > 0 || grab !== null;
+    const driven = this.hold(grab) || wind.speed > 0;
     if (travel > BODY_REST || Math.abs(frames.stool - body.pose.stool) > BODY_REST || driven || this.driven) this.rest.wake();
     this.driven = driven;
     if (this.rest.asleep) return false;
@@ -403,12 +434,6 @@ export class ClothSimulation {
     next.stool = Math.max(0, Math.min(next.stool, body.pose.stool + limit + next.p[PELVIS].y - body.pose.p[PELVIS].y));
     this.worn.pull(next);
     this.worn.blow(wind, duration, this.mesh.skirt && next.p[PELVIS].z > next.figure.rest[PELVIS].z ? next : null);
-    if (!grab) this.grip = null;
-    else {
-      if (this.grip?.id !== grab.id) this.grip = this.bindGrip(grab);
-      const { origin, data } = this.grip;
-      for (let k = 0; k < 3; k++) data[k] = origin.getComponent(k) + grab.offset[k];
-    }
     return true;
   }
 
@@ -419,11 +444,12 @@ export class ClothSimulation {
   }
 
   private updateSurface(): void {
-    const { positions, solver: { touched }, finish } = this;
+    const { solver: { touched }, finish } = this;
+    const positions = this.eased.next(this.positions), coarse = this.coarse(positions);
     const dense = this.worn === this.motion ? null : { positions, touched, source: finish!.source } satisfies DenseCloth;
-    this.surface.update(this.coarse, this.shown, touched, dense);
+    this.surface.update(coarse, this.shown, touched, dense);
     this.belt?.update(this.surface.positions);
-    this.updateTrims();
+    this.updateTrims(coarse);
   }
 
   dispose(): void {
@@ -436,6 +462,8 @@ interface Finish extends Refinement {
   cloth: WornCloth;
   /** 换过来之前粗网格的布形；布形是还原来的时为 null */
   left: Float32Array | null;
+  /** 上一帧各布点的位置 */
+  last: Float32Array;
   /** 显示曲面细分一次的各顶点对应哪个布点 */
   source: Uint32Array;
 }

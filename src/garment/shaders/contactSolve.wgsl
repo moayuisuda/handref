@@ -186,6 +186,70 @@ fn borderOf(contact: Contact) -> Border {
   return Border(best.axis, max(select(vec4f(border) - places, places - vec4f(border), isFirst) - CLEARANCE, vec4f(0.0)) * SHARE, toward, isFirst);
 }
 
+/** 一对接触的两侧沿最近处的连线靠近多少（米）。两侧一起平移不算靠近 */
+struct Approach {
+  /** 从第二组点指向第一组点 */
+  axis: vec3f,
+  /** 现在相距多远 */
+  gap: f32,
+  /** 各点沿 axis 的位移 */
+  along: vec4f,
+  /** 两侧各自朝对方走了多远，后退为负 */
+  first: f32,
+  second: f32,
+  isFirst: vec4<bool>,
+}
+
+fn approachOf(contact: Contact) -> Approach {
+  let v = contact.v;
+  let p = mat4x4f(x[v.x], x[v.y], x[v.z], x[v.w]);
+  let steps = mat4x3f(candidate[v.x].xyz - p[0].xyz, candidate[v.y].xyz - p[1].xyz, candidate[v.z].xyz - p[2].xyz, candidate[v.w].xyz - p[3].xyz);
+  let axis = closestAxis(contact, p);
+  let gap = length(axis);
+  let n = axis / max(gap, 1e-9);
+  let along = n * steps;
+  let first = max(-along.x, select(-along.x, -along.y, contact.edgeEdge));
+  let second = max(select(along.y, along.z, contact.edgeEdge), max(along.z, along.w));
+  return Approach(n, gap, along, first, second, vec4<bool>(true, contact.edgeEdge, false, false));
+}
+
+// 随固定点平移的布（motion.wgsl 的 ride）不能停下来，它前面的布要让开：靠近得超过间隙时，走得慢的一侧跟着走
+@compute @workgroup_size(GROUP_SIZE)
+fn makeWay(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) {
+    let contact = contactAt(c);
+    let a = approachOf(contact);
+    let room = max(a.gap - 2.0 * CLEARANCE, 0.0);
+    if (a.first + a.second <= room) { continue; }
+    let pushFirst = a.second > a.first;
+    for (var k = 0u; k < 4u; k++) {
+      let v = contact.v[k];
+      if (x[v].w == 0.0 || a.isFirst[k] != pushFirst) { continue; }
+      let short = select(a.first + a.along[k], a.second - a.along[k], pushFirst) - room;
+      if (short > 0.0) { deflect(v, select(-a.axis, a.axis, pushFirst), short); }
+    }
+  }
+}
+
+// 同时被几处推着让路的布，合起来可能撞上另一层。仍会碰到的，朝对方走的点缩短位移
+@compute @workgroup_size(GROUP_SIZE)
+fn holdBack(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  for (var c = id.x; c < counts.x; c += groups.x * GROUP_SIZE) {
+    let contact = contactAt(c);
+    let a = approachOf(contact);
+    let closing = a.first + a.second;
+    if (closing <= a.gap * SHARE) { continue; }
+    for (var k = 0u; k < 4u; k++) {
+      let toward = select(a.along[k], -a.along[k], a.isFirst[k]);
+      if (toward <= 0.0) { continue; }
+      // 对方迎面走来时按各自走的比例分间隙，对方退开时可以多走它让出的那些
+      let other = select(a.first, a.second, a.isFirst[k]);
+      let most = select(a.gap * SHARE - other, a.gap * SHARE * toward / closing, other > 0.0);
+      atomicMin(&fraction[contact.v[k]], bitcast<u32>(clamp(most / toward, 0.0, 1.0)));
+    }
+  }
+}
+
 // 越过分界面的位移只去掉垂直于它的部分，布仍能贴着另一层滑动、跟着人台走。一点牵连几个分界面时按越过的多少取平均
 @compute @workgroup_size(GROUP_SIZE)
 fn slideAlong(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {

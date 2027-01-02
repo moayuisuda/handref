@@ -33,17 +33,21 @@
 struct Grip {
   goal: vec3f,
   count: f32,
-  applied: vec4f, // xyz 为本子步已施加的单位质量冲量，w 为其上限
+  /** 手在这个子步末的位置 */
+  hand: vec3f,
+  /** 抓点落后手一米时，布不受阻的话一个子步内移动多远（米） */
+  give: f32,
+  /** 手的拉力，算成布不受阻时一个子步内移动多远；已经计入 goal */
+  pull: vec3f,
   points: array<vec2f>,
 }
 @group(0) @binding(15) var<storage, read_write> grip: Grip;
 
-// 手最多给布多大的加速度（米/秒²），各种面料一样。布绷紧后手跟不过去；再大就会把布扯长、大腿从布里顶出来，再小厚大衣跟不上手
-const GRIP_ACCELERATION = 3500.0;
-
-fn limited(dv: vec3f, limit: f32) -> vec3f {
-  return dv * min(1.0, limit / max(1e-9, length(dv)));
-}
+/**
+ * 手的刚度（牛/米）。手的力气不随面料的轻重变。手每个子步最多领先布 gripTravelLimit，所以拉力也有上限，约三牛。
+ * 布绷紧后手跟不过去；再大就会把布扯长、大腿从布里顶出来，再小厚大衣跟不上手
+ */
+const GRIP_STIFFNESS = 750.0;
 
 // 手指隔着布按在身体上时只能沿着身体拖，去掉朝身体里去的部分。指针划到腿的另一侧时，不去掉就会把布往腿里拽：
 // 抓着的几个点各自从腿的两边滑开，布绷在腿的两侧，腿从它们之间露出来，松手后也被摩擦卡住
@@ -64,51 +68,41 @@ fn alongBody(offset: vec3f) -> vec3f {
 
 fn gripStep(center: vec3f) -> vec3f {
   let offset = alongBody(grip.goal - center) * (1.0 - exp(-100.0 * params.h));
-  let limit = params.gripTravelLimit;
-  return limited(offset, limit);
+  return offset * min(1.0, params.gripTravelLimit / max(1e-9, length(offset)));
 }
 
-// 所有迭代共享一次摩擦冲量上限。布绷紧时只施加剩余冲量，允许抓点落后于指针。
+/** 抓着的几个点按命中点的权重平均 */
+fn gripCenter() -> vec3f {
+  var center = vec3f(0.0);
+  for (var i = 0u; i < u32(grip.count); i++) { center += x[u32(grip.points[i].x)].xyz * grip.points[i].y; }
+  return center;
+}
+
+// 手在这个子步末要把布带到哪里
+@compute @workgroup_size(1)
+fn aimGrip() {
+  let center = gripCenter();
+  var mass = 0.0;
+  for (var i = 0u; i < u32(grip.count); i++) {
+    let w = x[u32(grip.points[i].x)].w;
+    if (w > 0.0) { mass += 1.0 / w; }
+  }
+  grip.hand = center + gripStep(center);
+  grip.give = GRIP_STIFFNESS * params.h * params.h / max(mass, 1e-9);
+  grip.pull = vec3f(0.0);
+}
+
+// 手也是能量的一项：连在 hand 上的弹簧，和布的弹力一起求平衡。布绷紧时抓点落在手的后面，手按住不动布就停住；
+// 要是差多少就一次次加多少力，布拉不动时每个子步都从零加到上限，抓点会一直抖。
+// 抓住的是命中点所在的整小片布，给各点同样的加速度，保留它们之间的相对运动
 @compute @workgroup_size(1)
 fn holdFabric() {
-  var start = vec3f(0.0);
-  var now = vec3f(0.0);
+  let pull = (grip.hand - gripCenter()) * grip.give;
+  let change = pull - grip.pull;
+  grip.pull = pull;
   for (var i = 0u; i < u32(grip.count); i++) {
     let v = u32(grip.points[i].x);
-    let w = grip.points[i].y;
-    start += previous[v].xyz * w;
-    now += x[v].xyz * w;
-  }
-  let dv = (start + gripStep(start) - now) / params.h;
-  let total = limited(grip.applied.xyz + dv, grip.applied.w);
-  let correction = (total - grip.applied.xyz) * params.h;
-  grip.applied = vec4f(total, grip.applied.w);
-  for (var i = 0u; i < u32(grip.count); i++) {
-    let v = u32(grip.points[i].x);
-    if (x[v].w > 0.0 && grip.points[i].y > 0.0) { goal[v] += vec4f(correction, 0.0); }
-  }
-}
-
-// 抓点的速度在预测碰撞之前生效，静止的布也能在第一帧沿抓取方向移动。
-@compute @workgroup_size(1)
-fn pullFabric() {
-  var center = vec3f(0.0);
-  var motion = vec3f(0.0);
-  for (var i = 0u; i < u32(grip.count); i++) {
-    let v = u32(grip.points[i].x);
-    let w = grip.points[i].y;
-    center += x[v].xyz * w;
-    motion += velocity[v].xyz * w;
-  }
-  // 抓住命中点所在的整小片布，给它共同的速度增量，保留各点之间的相对运动。
-  // 每步不超出碰撞预测范围。靠近固定缝线时只带动自由点。
-  let delta = gripStep(center);
-  let limit = GRIP_ACCELERATION * params.h;
-  let dv = limited(delta / params.h - motion, limit);
-  grip.applied = vec4f(dv, limit);
-  for (var i = 0u; i < u32(grip.count); i++) {
-    let v = u32(grip.points[i].x);
-    if (x[v].w > 0.0 && grip.points[i].y > 0.0) { velocity[v] += vec4f(dv, 0.0); }
+    if (x[v].w > 0.0) { goal[v] += vec4f(change, 0.0); }
   }
 }
 
@@ -118,6 +112,9 @@ fn predict(@builtin(global_invocation_id) id: vec3u) {
   if (i >= params.vertexCount) { return; }
   let at = x[i];
   previous[i] = at;
+  // 纱线之间的干摩擦：不论快慢都减去同样多，剩下的力小到推不动时布就停住。只有空气阻力的话越慢越没有阻力，会一直漂
+  let speed = length(velocity[i].xyz);
+  velocity[i] = vec4f(velocity[i].xyz * max(0.0, 1.0 - params.yarnFriction * params.h / max(speed, 1e-9)), velocity[i].w);
   goal[i] = vec4f(at.xyz + velocity[i].xyz * (params.drag * params.h) + fall(i), 0.0);
 }
 
@@ -131,13 +128,33 @@ struct Rider {
 fn pinned(i: u32) -> vec3f { return tethers[i].anchor.xyz - tethers[i].carried.xyz * (params.substeps - f32(substep.x)); }
 
 // 固定点一步能走过好几个布层间距，而布每次迭代只能走到下一层布跟前，褶裥的腰头会从下面的布里穿过去。
-// 所以附近的布先随最近的固定点平移：同一处的几层布走得一样远，不会互相穿过。这只是换个起点，速度仍按 previous 算
+// 所以附近的布先随最近的固定点平移：同一处的几层布走得一样远，不会互相穿过。贴着它们却没有跟着走的布
+// （夹在腋下的袖子、垂在腰旁的另一片）由 makeWay 顶开。这只是换个起点，速度仍按 previous 算
 @compute @workgroup_size(64)
 fn ride(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
-  if (i >= params.vertexCount || riders[i].share == 0.0) { return; }
+  if (i >= params.vertexCount) { return; }
   let pin = riders[i].pin;
-  x[i] += vec4f((pinned(pin) - previous[pin].xyz) * riders[i].share, 0.0);
+  candidate[i] = vec4f(x[i].xyz + (pinned(pin) - previous[pin].xyz) * riders[i].share, 0.0);
+}
+
+@compute @workgroup_size(64)
+fn giveWay(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < params.vertexCount) { candidate[id.x] += vec4f(takeDetour(id.x), 0.0); }
+}
+
+/** 固定点总要跟着锚点 */
+@compute @workgroup_size(64)
+fn shortenRide(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  let share = bitcast<f32>(atomicExchange(&fraction[i], bitcast<u32>(1.0)));
+  if (x[i].w > 0.0) { candidate[i] = vec4f(mix(x[i].xyz, candidate[i].xyz, share), 0.0); }
+}
+
+@compute @workgroup_size(64)
+fn commitRide(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < params.vertexCount) { x[id.x] = vec4f(candidate[id.x].xyz, x[id.x].w); }
 }
 
 /** 离表面这么近（米）就算贴着：推出来之后的舍入误差 */

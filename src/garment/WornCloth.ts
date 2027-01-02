@@ -51,6 +51,8 @@ export class WornCloth {
   readonly body: BodyShape;
   private readonly skin: LinearBlendSkin;
   private readonly guards: Guards;
+  /** 腰带处的固定点，与穿好时离躯干多远（米） */
+  private readonly girded: { at: number; distance: number }[];
   private readonly wind: Wind;
   private readonly windward: Uint32Array;
 
@@ -64,6 +66,11 @@ export class WornCloth {
     // 人台从版型姿态开始（衣服就是在这个姿态下做的）：第一帧的移动也按连续碰撞扫过去
     this.body = new BodyShape(figure, this.solver.room).setPose(bind);
     this.skin = new LinearBlendSkin(bind, mesh.joints, mesh.weights).setPose(bind);
+    const { anchors, pinned } = mesh, { trunk } = this.body.parts;
+    this.girded = mesh.sash === undefined ? [] : Array.from(pinned.keys()).filter((v) => pinned[v]).map((v) => {
+      const at = 3 * v;
+      return { at, distance: this.body.distance(anchors[at], anchors[at + 1], anchors[at + 2], trunk) };
+    });
     this.wind = new Wind(fabric.density, mesh.positions.length);
     this.windward = windward;
   }
@@ -89,8 +96,27 @@ export class WornCloth {
       skin.apply(o / 3, rest[o], rest[o + 1], rest[o + 2], false, anchors.position, o);
       skin.carry(o / 3, x[o], x[o + 1], x[o + 2], anchors.carried, o);
     }
+    this.gird();
     skinDirections(guards.normals, skin, anchors.normal);
     skinDirections(guards.slide, skin, anchors.slide);
+  }
+
+  /**
+   * 腰带绕在身体外面，底下还压着几层布。扭腰、弯腰时躯干的表面与蒙皮变形得不一样，腰带会陷进去，
+   * 夹在里面的布没有地方，只能穿出来。所以它离躯干不近于穿好的时候；各层原来隔多远还隔多远，里外次序不变
+   */
+  private gird(): void {
+    const { body, girded, solver: { anchors: { position: p, carried }, start: x } } = this;
+    for (const { at, distance } of girded) {
+      const d = body.distance(p[at], p[at + 1], p[at + 2], body.parts.trunk);
+      if (d >= distance) continue;
+      body.gradient(p[at], p[at + 1], p[at + 2], body.parts.trunk, slope);
+      slope.multiplyScalar((distance - d) / slope.lengthSq());
+      for (let k = 0; k < 3; k++) {
+        p[at + k] += slope.getComponent(k);
+        carried[at + k] = p[at + k] - x[at + k];
+      }
+    }
   }
 
   /** 风，以及入座时顺裙摆的手，推在各点上的力。duration：这一帧的时长 */
@@ -140,4 +166,4 @@ function skinDirections(directions: Float32Array, skin: LinearBlendSkin, out: Fl
   }
 }
 
-const forearm = new Vector3();
+const forearm = new Vector3(), slope = new Vector3();

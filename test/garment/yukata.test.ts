@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ClothSimulation } from '../../src/garment/ClothSimulation';
 import { garmentSpec, type WrapSpec } from '../../src/garment/garments';
 import { FIGURES } from '../../src/torso/figures';
+import { torsoAnglesById } from '../../src/torso/presets';
 import { GARMENT_POSES } from '../../src/garment/poses';
 import { gpu } from '../gpu';
 import { selfCrossings } from '../selfIntersection';
@@ -121,6 +122,21 @@ describe('平裁的衣服', () => {
       expect(selfCrossings(cloth.positions, cloth.mesh.index)).toHaveLength(0);
       if (cuffsForward[id]) for (const side of cuffsForward[id]) expect(cuffSag(cloth, side), side).toBeLessThan(0.04);
       if (id === GARMENT_POSES.yukata[0]) checkLeftOutside(cloth, (p) => (p < 2 ? 1 : p > 2 && p < 5 ? -1 : 0), [0.3, 0.6, 0.9, 1.25, 1.27]);
+    } finally {
+      cloth.dispose();
+    }
+  });
+
+  // 从站立出发的姿势查不出：袖子夹在腋下时再转身，腰带带着衣身走，会从夹住的布里穿过去
+  it.each([['raise', 'twist'], ['seizaHands', 'sideSitHands']])('浴衣从一个姿势直接换到另一个，袖子和衣身不互相穿过（%s → %s）', async (from, to) => {
+    const mesh = meshOf('yukata'), cloth = new ClothSimulation(gpu, mesh, robe.fabric);
+    try {
+      const restart = await standUp(cloth, robe.fabric);
+      await playPreset(cloth, restart, from, 60, 360);
+      const { asleepAt } = await simulate(cloth, torsoAnglesById(from), [[torsoAnglesById(to), 7, 400]], 60);
+      expect(asleepAt).toBeGreaterThan(0);
+      expect(selfCrossings(cloth.positions, mesh.index)).toHaveLength(0);
+      expect(inside(cloth)).toBe(0);
     } finally {
       cloth.dispose();
     }

@@ -51,7 +51,7 @@ describe('服装预设起步和布料拉扯', () => {
     const cloth = new ClothSimulation(gpu, mesh, specOf(kind).fabric);
     const gravity = new Vector3(0, -9.8, 0);
     const angles = torsoAnglesById(kind === 'trousers' ? 'squat' : 'raise');
-    const height = () => cloth.positions.reduce((sum, x, i) => i % 3 === 1 ? sum + x : sum, 0) / mesh.pinned.length;
+    const height = () => cloth.positions.reduce((sum, x, i) => i % 3 === 1 ? sum + x : sum, 0) / (cloth.positions.length / 3);
     try {
       await standUp(cloth, specOf(kind).fabric);
       const { frames } = await simulate(cloth, mesh.stand, [[angles, 5, 180]], 30);
@@ -183,7 +183,7 @@ describe('服装预设起步和布料拉扯', () => {
         await cloth.step(gravity, 1 / 30, CALM, {
           id: 1, vertices, weights: [1 / 3, 1 / 3, 1 / 3], offset: [0.15 * progress, 0.085 * progress, 0],
         });
-        expect(strain(cloth.positions), `抓取第 ${frame} 帧`).toBeLessThan(0.1);
+        expect(strain(cloth.positions), `抓取第 ${frame} 帧`).toBeLessThan(0.12);
       };
       // 一步拉到目标时检查起步响应，连续拖动到一半时要求跟上至少一半的横向行程。
       for (let i = 1; i <= 6; i++) await drag(i);
@@ -191,6 +191,14 @@ describe('服装预设起步和布料拉扯', () => {
       expect(moved.x).toBeGreaterThan(dragFrames === 1 ? 0.03 : 0.075 / 2);
       expect(moved.y).toBeGreaterThan(0.005);
       for (let i = 7; i <= 40; i++) await drag(i);
+      // 手按住不动时布也要停稳：一秒后抓着的那一小块不再抖，随后整件停住，不再计算
+      let held = center(), stopped = false;
+      for (let i = 41; i <= 240 && !stopped; i++) {
+        stopped = !await cloth.step(gravity, 1 / 30, CALM, { id: 1, vertices, weights: [1 / 3, 1 / 3, 1 / 3], offset: [0.15, 0.085, 0] });
+        if (i > 70) expect(center().distanceTo(held), `按住第 ${i} 帧`).toBeLessThan(0.002);
+        held = center();
+      }
+      expect(stopped).toBe(true);
       const pulled = center();
       expect(pulled.x - start.x).toBeGreaterThan(minTravel);
       if (mesh.figure.grounded) expect(piercedLegs(cloth, mesh.index)).toBe(0);

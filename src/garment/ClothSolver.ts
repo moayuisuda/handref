@@ -17,8 +17,8 @@ const RELAX_LIMIT = 1;
 /** 穿衣时把已解开的两襟拨向各自一侧。只施加一次短暂的力（牛），松手后完全自由。 */
 const RELEASE_STEPS = Math.round(0.4 * MOTION.rate);
 const RELEASE_FORCE = 0.045;
-/** motion.wgsl 的 Grip 在顶点列表前存目标位置、点数和本子步的抓取冲量信息。 */
-export const GRIP_HEADER_FLOATS = 8;
+/** motion.wgsl 的 Grip 在顶点列表前存指针的位置、点数，以及各子步里手的位置和拉力。 */
+export const GRIP_HEADER_FLOATS = 12;
 /** 自碰撞的间距不超过网格边长的这一比例，见 selfDistance */
 const MESH_SHARE = 0.45;
 /**
@@ -33,6 +33,8 @@ const CONTACT_SLACK = 0.003;
 const MAX_TRAVEL = 0.007;
 /** 扣子拉紧时的刚度（牛 / 米） */
 const BUTTON = 400;
+/** 固定点带着布走时，前面的布让开，传过几层 */
+const WAY_PASSES = 3;
 /** 已经穿插的布，每子步沿交线缩短的方向移动这么多（米） */
 const UNTANGLE = 3e-4;
 /**
@@ -56,6 +58,11 @@ const CREASE_SHARP = 0.12;
  * 太小时，蹲下后落地的裙摆一折起来就堆在脚边，来不及向四周铺开
  */
 const INTERNAL_DAMPING = 0.5;
+/**
+ * 纱线之间的干摩擦（米/秒²，重力的一成）。真布靠它停住：剩下的力推不动时就不再动。
+ * 只有随速度变小的阻尼时，长裙站好两秒后仍以每秒一到三厘米的速度漂，怎么都停不稳
+ */
+const YARN_FRICTION = 1;
 
 /** 没有地面时地面的高度（米）：低到碰不到 */
 const NO_FLOOR = -1e3;
@@ -403,12 +410,13 @@ export class ClothSolver {
     const travel = Math.min(loose * interval + CONTACT_SLACK, MAX_TRAVEL);
     // 整个人台一起移动时布层之间没有靠近，不必多找几遍；但夹住的点会落在后面，查找的范围要算上
     const spread = (together + drift.length() / substeps) * interval;
-    this.upload(substeps, interval, travel, spread, gravity, body, gripSpeed * duration);
+    // 提起衣服时整片布一起走，纱线之间不搓动
+    this.upload(substeps, interval, travel, spread, gravity, body, gripSpeed * duration, grip === 'lift' ? 0 : YARN_FRICTION);
     if (grip && grip !== 'lift') this.device.queue.writeBuffer(this.buffers.grip, 0, grip);
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     this.findBody(pass);
-    this.encode(pass, substeps, interval, body.pose.board, !!grip && grip !== 'lift');
+    this.encode(pass, substeps, interval, body.pose.board, !!grip && grip !== 'lift', !body.stationary);
     pass.end();
     return this.collect(encoder, duration, body);
   }
@@ -482,7 +490,7 @@ export class ClothSolver {
   }
 
   /** 一帧的全部计算 */
-  private encode(pass: GPUComputePassEncoder, substeps: number, interval: number, seated: boolean, grabbed: boolean): void {
+  private encode(pass: GPUComputePassEncoder, substeps: number, interval: number, seated: boolean, grabbed: boolean, carrying: boolean): void {
     const { passes, count, faceCount, edges, hinges, optimizer } = this;
     // 连着用同一个程序时只换绑定
     let active: GPUComputePipeline | undefined;
@@ -510,7 +518,7 @@ export class ClothSolver {
       run(commit, count);
     };
     for (let s = 0; s < substeps; s++) {
-      if (grabbed) run(passes.pullFabric, 1);
+      if (grabbed) run(passes.aimGrip, 1);
       if (s % interval === 0) {
         if (s === 0) run(passes.clearCrossings, count);
         buildGrid(passes.gridVertices, count);
@@ -528,12 +536,22 @@ export class ClothSolver {
         run(passes.release.kernels[s], passes.release.count);
         this.releaseStep++;
       }
-      run(passes.ride[s], count);
+      if (carrying) {
+        run(passes.ride[s], count);
+        for (let k = 0; k < WAY_PASSES; k++) {
+          run(passes.makeWay, count);
+          run(passes.giveWay, count);
+        }
+        for (let k = 0; k < WAY_PASSES; k++) {
+          run(passes.holdBack, count);
+          run(passes.shortenRide, count);
+        }
+        run(passes.commitRide, count);
+      }
       run(passes.proposeStart, count);
       run(passes.constrainStart[s], count);
       move(s, passes.commitStart);
       for (let k = 0; k < this.tempo.iterations; k++) {
-        // 布绷紧时抓点落后于手，每次迭代补上还没用完的抓取力
         if (grabbed) run(passes.holdFabric, 1);
         run(passes.deform, faceCount + hinges.vertices.length / 4);
         if (passes.buttons) run(passes.buttons.kernel, passes.buttons.count);
@@ -551,7 +569,7 @@ export class ClothSolver {
   }
 
   /** 写入这一帧的参数、锚点与人台的姿态 */
-  private upload(substeps: number, interval: number, travel: number, spread: number, gravity: Vector3, body: BodyShape, reach: number): void {
+  private upload(substeps: number, interval: number, travel: number, spread: number, gravity: Vector3, body: BodyShape, reach: number, yarnFriction: number): void {
     const { buffers, staging, tethers, anchors } = this;
     const { stool, board } = body.pose;
     const { queue } = this.device;
@@ -573,12 +591,12 @@ export class ClothSolver {
     this.field.move(body, reach);
     queue.writeBuffer(buffers.body, 0, this.field.data);
     if (this.limbs) queue.writeBuffer(buffers.limbs, 0, body.sweptLimbs());
-    queue.writeBuffer(buffers.params, 0, this.params(substeps, interval, travel, spread, gravity, stool, board));
+    queue.writeBuffer(buffers.params, 0, this.params(substeps, interval, travel, spread, gravity, yarnFriction, stool, board));
     this.stool = stool;
   }
 
   /** 与 common.wgsl 的 Params 逐项对应 */
-  private params(substeps: number, interval: number, travel: number, spread: number, gravity: Vector3, stool: number, board: boolean): ArrayBuffer {
+  private params(substeps: number, interval: number, travel: number, spread: number, gravity: Vector3, yarnFriction: number, stool: number, board: boolean): ArrayBuffer {
     const { fabric, selfDistance } = this;
     // 取布此刻的样子：拉长了的边按原长分格子会漏找，从那里穿过去
     const longest = longestEdge(this.start, this.edges.pairs);
@@ -596,6 +614,7 @@ export class ClothSolver {
       fabric.friction,
       this.grounded ? 0 : NO_FLOOR,
       INTERNAL_DAMPING,
+      yarnFriction,
       selfDistance,
       CONTACT_SLACK,
       fabric.contact,
@@ -753,7 +772,7 @@ export class ClothSolver {
       findEdgeContacts: bind('findEdgeContacts'),
       limitCounts: bind('limitCounts'),
       findBody: bind('findBody'),
-      pullFabric: bind('pullFabric'),
+      aimGrip: bind('aimGrip'),
       holdFabric: bind('holdFabric'),
       predict: bind('predict'),
       deform: bind('deform'),
@@ -764,6 +783,11 @@ export class ClothSolver {
       proposeStart: bind('proposeStart'),
       propose: perSubstep('propose'),
       constrainStart: perSubstep('constrainStart'),
+      makeWay: bind('makeWay'),
+      giveWay: bind('giveWay'),
+      holdBack: bind('holdBack'),
+      shortenRide: bind('shortenRide'),
+      commitRide: bind('commitRide'),
       slideAlong: bind('slideAlong'),
       applyDetour: perSubstep('applyDetour'),
       truncate: bind('truncate'),

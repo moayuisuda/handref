@@ -34,10 +34,13 @@ const PROGRAMS = [
   {
     code: common + support + force + detour + motion,
     kernels: {
-      holdFabric: ['params', 'x', 'previous', 'goal', 'bodies', 'grip'],
-      pullFabric: ['params', 'x', 'velocity', 'bodies', 'grip'],
+      aimGrip: ['params', 'x', 'bodies', 'grip'],
+      holdFabric: ['x', 'goal', 'grip'],
       predict: ['params', 'x', 'previous', 'velocity', 'push', 'goal'],
-      ride: ['params', 'x', 'previous', 'tethers', 'riders', 'substep'],
+      ride: ['params', 'x', 'previous', 'tethers', 'riders', 'substep', 'candidate'],
+      giveWay: ['params', 'candidate', 'detour'],
+      shortenRide: ['params', 'x', 'candidate', 'fraction'],
+      commitRide: ['params', 'x', 'candidate'],
       proposeStart: ['params', 'velocity', 'push', 'goal', 'candidate'],
       gatherGradient: ['params', 'tethers', 'x', 'previous', 'goal', 'candidate', 'gradient', 'force', 'bodies', 'substep'],
       propose: ['params', 'x', 'candidate', 'direction', 'pace', 'previous', 'tethers', 'bodies', 'substep'],
@@ -83,6 +86,8 @@ const PROGRAMS = [
     code: common + support + force + detour + contactGeometry + contactSolve,
     kernels: {
       pressContacts: ['params', 'x', 'previous', 'contacts', 'counts', 'restPosition', 'force'],
+      makeWay: ['x', 'candidate', 'contacts', 'counts', 'detour'],
+      holdBack: ['x', 'candidate', 'contacts', 'counts', 'fraction'],
       slideAlong: ['x', 'candidate', 'contacts', 'counts', 'detour'],
       truncate: ['x', 'candidate', 'contacts', 'counts', 'fraction'],
       untangle: ['params', 'x', 'counts', 'crossings', 'edges', 'faces', 'opposite', 'force'],

@@ -16,6 +16,8 @@ const FRAME = 1 / 60;
 const RATE = 7;
 /** 有风的衣服不会静止，吹这么多秒后取当时的样子 */
 const BLOWN = 10;
+/** 网页上停下两三秒就不再算，堆着的布角那时还没塌完。预先算不赶时间，停下后用感觉不到的微风唤醒这么多次，让它塌稳 */
+const NUDGES = 2;
 
 /** 与网页（cloth.worker.ts）一样裁好一件衣服 */
 export function dressed({ kind, fit, upperFigure, pleatedLength, sleeve, detail, tuning, unbuttoned }: DressOptions): ClothSimulation {
@@ -37,10 +39,15 @@ async function simulatePosed(cloth: ClothSimulation, { kind }: DressOptions, pre
   const target = torsoPoseFromAngles(torsoAnglesById(preset), createTorsoPose());
   const led = torsoPoseFromAngles(stand, createTorsoPose()), current = torsoPoseFromAngles(stand, createTorsoPose());
   const goal = presetFrames(preset, figure);
+  let nudges = wind.speed ? 0 : NUDGES, breeze = wind;
   for (let time = 0; !wind.speed || time < BLOWN; time += FRAME) {
     approachPose(led, current, target, 1 - Math.exp(-RATE * FRAME));
     cloth.head(torsoForwardKinematics(current, createFrames(figure), goal.stool > 0));
-    if (!await cloth.step(GRAVITY, FRAME, wind)) break;
+    const moving = await cloth.step(GRAVITY, FRAME, breeze);
+    breeze = wind;
+    if (moving) continue;
+    if (!nudges--) break;
+    breeze = { ...wind, speed: 1e-6 };
   }
   // 停稳的已经换到细网格上，吹着风的还在动作用的网格上；还原时按布点数认出是哪一张
   return cloth.positions.slice();

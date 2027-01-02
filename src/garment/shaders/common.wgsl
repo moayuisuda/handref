@@ -15,6 +15,8 @@ struct Params {
   floor: f32,
   /** 布的内阻尼（ClothSolver 的 INTERNAL_DAMPING） */
   internalDamping: f32,
+  /** 纱线之间的干摩擦让布减速多少（米/秒²，ClothSolver 的 YARN_FRICTION） */
+  yarnFriction: f32,
   /** 两层布之间保持的距离、查找接触时额外留的余量（米） */
   distance: f32,
   slack: f32,
