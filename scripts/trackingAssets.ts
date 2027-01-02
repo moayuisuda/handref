@@ -42,6 +42,8 @@ export function trackingAssets(): Plugin {
         'geist.txt': 'node_modules/@fontsource-variable/geist/LICENSE',
         'geist-mono.txt': 'node_modules/@fontsource-variable/geist-mono/LICENSE',
         'webxr-assets.txt': 'scripts/licenses/webxr-assets.md',
+        'tinynedo.txt': 'scripts/licenses/tinynedo.txt',
+        'tinynedo-notice.txt': 'scripts/licenses/tinynedo-notice.txt',
       };
       for (const [name, path] of Object.entries(licenses)) {
         this.emitFile({ type: 'asset', fileName: `licenses/${name}`, source: readFileSync(path) });

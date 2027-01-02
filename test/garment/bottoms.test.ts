@@ -34,7 +34,7 @@ describe('下装的布料模拟', () => {
     const spec = remeshed(specOf('trousers'), DETAIL[level]);
     const mesh = buildGarment(spec), { positions, bind } = mesh;
     const posed = new Float32Array(Uint8Array.from(readFileSync(bakedFile('trousers', level, 'seiza'))).buffer);
-    const { vertices, weight } = clothTopology(mesh, positions, positions.length / 3, spec.fabric).hinges;
+    const { vertices, weight } = clothTopology(mesh, positions, positions.length / 3).hinges;
     const hip = bind.p[torsoJoint('hip-right')], knee = bind.p[torsoJoint('knee-right')];
     const at = (v: number) => new Vector3().fromArray(positions, 3 * v);
     let peak = 0, checked = 0;
@@ -115,7 +115,7 @@ describe('下装的布料模拟', () => {
       const restart = await standUp(cloth, spec.fabric);
       await playPreset(cloth, restart, 'squat', 30);
       // 在未变形的裁片上选定两膝的同一组边，排除预设的熨痕。
-      const { vertices, weight } = clothTopology(mesh, mesh.positions, mesh.positions.length / 3, spec.fabric).hinges;
+      const { vertices, weight } = clothTopology(mesh, mesh.positions, mesh.positions.length / 3).hinges;
       const hinges: number[] = [];
       for (let i = 0; i < vertices.length; i += 4) {
         const y = (mesh.positions[3 * vertices[i] + 1] + mesh.positions[3 * vertices[i + 1] + 1]) / 2;

@@ -45,13 +45,14 @@ it('未提供 WebGPU 时区分安全连接和浏览器能力', async () => {
 });
 
 it('申请异常和编译失败均可重试，释放编译失败的设备，保留各次失败阶段', async () => {
-  const destroy = vi.fn();
+  const destroy = vi.fn(), features = new Set();
   const requestAdapter = vi.fn()
     .mockRejectedValueOnce(new Error('adapter rejected'))
-    .mockResolvedValueOnce({ requestDevice: async () => { throw new Error('device rejected'); } })
+    .mockResolvedValueOnce({ features, requestDevice: async () => { throw new Error('device rejected'); } })
     .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce({ requestDevice: async () => ({
+    .mockResolvedValueOnce({ features, requestDevice: async () => ({
       destroy,
+      features,
       limits: { maxComputeWorkgroupSizeX: 256, maxComputeInvocationsPerWorkgroup: 256 },
       createShaderModule() { throw new Error('shader rejected'); },
     }) })

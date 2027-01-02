@@ -9,7 +9,7 @@ import { bakedPoses } from './poses';
 
 /**
  * 预先算好的布形：没调过的每件衣服，两档精度，站好时的样子，和 bakedPoses 里各个姿势停稳后的样子，不必现算就能显示。
- * 每个文件是一份求解顶点的坐标（Float32，与版型网格同序），穿上这件衣服才下载，由 npm run bake-garments 用同一套模拟生成；
+ * 每个文件是一份求解顶点的坐标（Float32，与动作或收尾用的求解网格同序，见 ClothSimulation），穿上这件衣服才下载，由 npm run bake-garments 用同一套模拟生成；
  * 改了版型、面料、姿势或求解器要重新生成，test/baked.test.ts 会比对。
  */
 type Level = keyof typeof DETAIL;

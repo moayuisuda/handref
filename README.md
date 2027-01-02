@@ -125,7 +125,6 @@ Choose a method based on what you want to measure.
 | How close is the fit to a real hand? | [FreiHAND evaluation](bench/README.md#freihand-evaluation) | Predicted joints against annotated 3D positions |
 | Which finger appears in front? | [Occlusion experiments](bench/occlusion/README.md) | Depth ordering at overlapping finger segments |
 | Does cloth still behave correctly after a change? | [Cloth regressions](bench/README.md#cloth-regressions) | Stretch, collision, settling, wind, and interaction checks |
-| How much do selected constraints cost? | [CPU and WebGPU benchmark](bench/cpu/README.md) | Matched inputs, numerical differences, median and p95 timings |
 
 ## Project layout
 

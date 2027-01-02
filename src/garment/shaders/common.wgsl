@@ -6,22 +6,21 @@ struct Params {
   h: f32,
   /** 每子步保留的速度比例（空气阻力） */
   drag: f32,
-  /** 拉伸、受压时的柔度 ÷ h² */
-  tension: f32,
-  compression: f32,
-  /** 弯曲：柔度的比例 ÷ h²、折痕的屈服角（弧度） */
+  /** 弯曲：抗弯刚度的比例、折痕的屈服角（弧度） */
   bendScale: f32,
   crease: f32,
   /** 布料厚度、与人台的摩擦系数、地面的高度 */
   thickness: f32,
   friction: f32,
   floor: f32,
-  /** 布的内阻尼（每子步） */
+  /** 布的内阻尼（ClothSolver 的 INTERNAL_DAMPING） */
   internalDamping: f32,
-  /** 两层布之间保持的距离、查找接触时额外留的余量、一步最多推开多少（米） */
+  /** 两层布之间保持的距离、查找接触时额外留的余量（米） */
   distance: f32,
   slack: f32,
-  recovery: f32,
+  /** 两层布压在一起、扣子拉紧时的刚度（牛 / 米） */
+  contact: f32,
+  button: f32,
   /** 已穿插处每子步退出多少（米） */
   untangle: f32,
   /** 布面上最长的一条边（米） */
@@ -45,9 +44,8 @@ struct Params {
   stoolRound: f32,
   stoolFrom: f32,
   stoolTo: f32,
-  /** 门襟自由间距、压实下限、扣脚允许的最大间距 */
+  /** 门襟自由间距、扣脚允许的最大间距 */
   placketGap: f32,
-  compressedGap: f32,
   shankLength: f32,
   releaseStep: f32,
   releaseSteps: f32,
@@ -61,14 +59,10 @@ struct Params {
   gripTravelLimit: f32,
   /** 腿贴地时给压在下面的布留的高度（ClothRoom.underfoot） */
   underfoot: f32,
-  /** 机织面料经向相对纬向的受压柔度。 */
-  warpCompression: f32,
-  /** 回弹面料中线性折角在弯曲约束中的占比。 */
+  /** 回弹面料（garments.ts 的 bending）为 1，留折痕的为 0 */
+  elastic: f32,
+  /** 回弹面料里线性折角在弯曲约束中的占比 */
   sharpness: f32,
-  /** 整个人台每子步一起移动的位移，见 ClothSolver 的 pace */
-  driftX: f32,
-  driftY: f32,
-  driftZ: f32,
 }
 
 /** 一点从这次查找接触到下次查找之间预计的位移：被人台带着走的，布自己相对人台走的（可能中途停下） */
@@ -77,21 +71,28 @@ struct Move {
   own: vec3f,
 }
 
-/** 一组约束在缓冲里的范围，或第几个子步 */
+/** 缓冲里连续的一段 */
 struct Range {
   start: u32,
   count: u32,
 }
 
-/** 抓取预测和实际驱动共用同一安全行程，每步至多走半个层间距。 */
-fn gripTravel(p: Params) -> f32 {
-  return min(0.5 * p.distance, p.travel / p.searchInterval);
+/** 人台对一个布点的牵引 */
+struct Tether {
+  /** 锚点这一帧末的位置；w 为沿锚点法线向内最多移动的距离 */
+  anchor: vec4f,
+  /** 锚点处衣服的外法线：后挡的方向；w 为离锚点的最大距离，负数不限 */
+  normal: vec4f,
+  /** 袖头滑动的方向，只能从锚点往这个方向去；其余各点为 0 */
+  slide: vec4f,
+  /** 人台每子步带着这一点走的位移（一帧内匀速） */
+  carried: vec4f,
 }
 
-// 每次派发的约束组按原来的颜色顺序存放，首项的 groups 给出本批长度。
-struct ConstraintGroup {
-  start: u32,
-  count: u32,
-  first: u32,
-  groups: u32,
+/** 人台在一个布点附近的表面 */
+struct Nearby {
+  /** 切平面：外法线与偏移，离人台的距离 = normal·x + w + (1 − t)·normal·sweep，t 为子步在一帧中的位置 */
+  plane: vec4f,
+  /** 那里的表面在一帧内的位移，w 为会不会碰到 */
+  sweep: vec4f,
 }

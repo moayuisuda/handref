@@ -36,6 +36,8 @@ const STEP = 2 * Math.PI / SAMPLES;
 /** 展开角绕腰平滑的半窗（采样点数）和与原锥面衔接的半宽（弧度）。 */
 const WINDOW = 5;
 const BLEND = 0.1;
+/** 重铺时手把裙摆往外掀多远（腰围等效半径的倍数） */
+const LIFT_STROKE = 1.5;
 const ruling = (ring: Ring, share: number): Ruling => ({
   waist: ring.at(share, new Vector3()),
   radial: ring.outward(share, new Vector3()),
@@ -199,8 +201,8 @@ export class SkirtDrape {
       const rise = Math.max(0, outward.dot(arm));
       outward.multiplyScalar(Math.max(0, -arm.y)).setY(rise).multiplyScalar(speed / this.hem).toArray(velocity, 3 * v);
     });
-    // 手向外掀一个腰围等效半径。长短裙的行程相同，实际张角由布长与接触决定。
-    return this.waistLength / (2 * Math.PI * speed);
+    // 手向外掀 LIFT_STROKE 个腰围等效半径。长短裙的行程相同，实际张角由布长与接触决定。
+    return LIFT_STROKE * this.waistLength / (2 * Math.PI * speed);
   }
 
   place(bind: TorsoFrames, body: BodyShape, positions: Float32Array, pinned: Uint8Array, cell: number): void {

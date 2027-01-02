@@ -29,10 +29,17 @@ const ROOMY = 0.3;
 const SMOOTH_FACE = 0.016;
 const slope = new Vector3();
 
+/** 在加密的网格上算出的布形：各布点的位置、贴近人台的哪些部位，source 见 corresponding */
+export interface DenseCloth {
+  positions: Float32Array;
+  touched: Float64Array;
+  source: Uint32Array;
+}
+
 /**
  * 显示用的衣服曲面：模拟的网格 Loop 细分一次，褶子的轮廓圆顺、没有网格的折线；
  * 羽绒服各点再沿法线鼓起（绗线之间的充绒），折进去、外面有别的布挡着的地方少鼓一些（见 Headroom）。裁片图上的 UV 同步细分，两者的三角形一一对应。
- * 网格粗时（见 SMOOTH_FACE）把避开人台、鼓好充绒的曲面再细分一次，只为画得圆顺：这些逐点的计算仍只在粗的一层上做
+ * 网格粗时（见 SMOOTH_FACE）和停稳后要加密的衣服，把避开人台、鼓好充绒的曲面再细分一次，只为画得圆顺：这些逐点的计算仍只在粗的一层上做
  */
 export class ClothSurface {
   /** 细分后的裁片：顶点对应到细分后的布料顶点；原来的裁片顶点序号不变，折痕上的点两侧各有一个 */
@@ -62,7 +69,7 @@ export class ClothSurface {
   /** 细分顶点离人台的最小距离：顶点都在外面时，边的中间仍会陷进弧面，深度与边长的平方成正比 */
   private readonly clearance: number;
 
-  constructor({ index, positions, cell, cut, panel, folds, sheet, joints, weights, fasteners, registration, lined }: GarmentMesh, private readonly thickness: number) {
+  constructor({ index, positions, cell, cut, panel, folds, sheet, joints, weights, fasteners, registration, lined, refined }: GarmentMesh, private readonly thickness: number) {
     const count = positions.length / 3;
     const pressed = new Set(folds.filter(({ angle }) => angle !== 0).map(({ a, b }) => edgeKey(count, a, b)));
     // 保留两层布的实际扣合位置，避免平滑时把已压紧的扣点再次分开。
@@ -77,7 +84,7 @@ export class ClothSurface {
     this.spread = sheet.quilting || lined ? null : new Float32Array(positions.length);
     this.folded = pressed.size ? new FoldedSurface(count, first.loop, index, !!this.spread) : null;
     const uv = refineSurface(first.flat, cut.uv, 2, this.spread && new Float32Array(cut.uv.length));
-    const second = face > SMOOTH_FACE ? smoothSheet(first.sheet, anchors) : null;
+    const second = refined || face > SMOOTH_FACE ? smoothSheet(first.sheet, anchors) : null;
     this.finer = second && { loop: second.loop, spread: new Float32Array(first.loop.count * 3) };
     const { sheet: shown } = second ?? first;
     const groups = normalGroups(shown.index, shown.count, (a, b) => shown.pressed.has(edgeKey(shown.count, a, b)));
@@ -101,6 +108,13 @@ export class ClothSurface {
     this.positions = new Float32Array(shown.count * 3);
     this.base = second ? new Float32Array(first.loop.count * 3) : this.positions;
     this.normals = new Float32Array(groups.count * 3);
+  }
+
+  /** 加密的求解网格（refineGarment.ts，三角形的次序与细分一次的相同）里，细分一次的各顶点对应哪个布点 */
+  corresponding(refined: Uint32Array): Uint32Array {
+    const source = new Uint32Array(this.loop.count);
+    this.loop.index.forEach((v, corner) => { source[v] = refined[corner]; });
+    return source;
   }
 
   /** 一个细分顶点随哪些布料顶点移动，以及各自的权重。 */
@@ -147,12 +161,12 @@ export class ClothSurface {
   }
 
   /** 布料的点都在人台外面，但网格的边跨过圆的手臂时中间会陷进去：细分出的点落在人台里的，沿最近的方向移到表面 */
-  private clearBody(body: BodyShape, touching: Float64Array): void {
+  private clearBody(body: BodyShape, touching: Float64Array, dense: DenseCloth | null): void {
     const { loop, base: x, clearance } = this;
     for (let v = 0; v < loop.count; v++) {
       // 夹层由两侧的部位共同定义。按显示间隙重新筛选会漏掉其中一侧，把布推出膝窝。
-      let parts = 0;
-      for (let k = loop.start[v]; k < loop.start[v + 1]; k++) parts = union(parts, touching[loop.source[k]]);
+      let parts = dense ? dense.touched[dense.source[v]] : 0;
+      for (let k = loop.start[v]; !dense && k < loop.start[v + 1]; k++) parts = union(parts, touching[loop.source[k]]);
       if (!parts) continue;
       const o = v * 3;
       // 平滑处一步到位；肘窝的折角两侧坡度不同，一步会差一点
@@ -230,16 +244,20 @@ export class ClothSurface {
     }
   }
 
-  /** 由模拟出的布料顶点求曲面的位置与法线。touching：贴近人台 body 的布料顶点 */
-  update(cloth: Float32Array, body: BodyShape, touching: Float64Array): void {
+  /**
+   * 由模拟出的布料顶点求曲面的位置与法线。touching：贴近人台 body 的布料顶点；
+   * dense：停稳后在加密的网格上算过的，细分一次的那一层直接取它的布点
+   */
+  update(cloth: Float32Array, body: BodyShape, touching: Float64Array, dense: DenseCloth | null = null): void {
     const { loop, base, finer, filling, positions, index, normals } = this;
-    refineSurface(loop, cloth, 3, this.spread, base);
+    if (dense) dense.source.forEach((from, v) => { for (let d = 0; d < 3; d++) base[3 * v + d] = dense.positions[3 * from + d]; });
+    else refineSurface(loop, cloth, 3, this.spread, base);
     // 有里片的面布在细分时直接截断内缩，不再沿人台法线外推，避免跨过相邻布层。
     // 单层布的粗网格需先拉直折痕再推离人台；细网格先推再拉直，以免里层翻出。
     const gap = Math.max(0, body.room.crevice - this.thickness - this.clearance);
-    const folded = this.folded;
+    const folded = dense ? null : this.folded;
     if (finer) folded?.constrain(cloth, base, gap, body, this.thickness);
-    if (!folded || folded.extrapolate) this.clearBody(body, touching);
+    if (!folded || folded.extrapolate) this.clearBody(body, touching, dense);
     if (!finer) folded?.constrain(cloth, base, gap, body, this.thickness);
     if (body.pose.board && body.pose.stool > 0) this.clearBoard(body.pose.stool);
     if (filling) this.puff(cloth, filling);

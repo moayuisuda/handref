@@ -109,7 +109,8 @@ describe('衣服版型', () => {
       for (const part of ['front', 'back']) {
         const lengths = seamSegments(sewn, `armhole-${part}-${side}`).map((edge) => edge.reduce((a, b) => a + b, 0));
         expect(lengths).toHaveLength(2);
-        expect(Math.abs(lengths[0] - lengths[1])).toBeLessThan(0.001);
+        // 弧线按网格的边取弦，动作用的网格边长三厘米多，两边的弦各差不到一毫米
+        expect(Math.abs(lengths[0] - lengths[1])).toBeLessThan(0.0015);
       }
       const dart = seamSegments(sewn, `dart-${side}`);
       expect(dart).toHaveLength(figure === 'female' ? 2 : 0);
@@ -153,14 +154,13 @@ describe('衣服版型', () => {
     }
   });
 
-  it.each(Object.values(DETAIL))('袋布下沿可滑动，门襟里片沿明线闭合，两者内部独立受力（精度 %s）', (detail) => {
-    const spec = remeshed(specOf('trousers'), detail) as TrousersSpec;
+  it('袋布下沿可滑动，内部独立受力', () => {
+    const spec = specOf('trousers') as TrousersSpec;
     const { curves } = sewnTrousers(spec);
     const shell = buildGarment(spec), lined = shell.lined!;
     expect(selfCrossings(lined.positions, lined.index)).toHaveLength(0);
     const seams = ['side-R', 'side-L'];
-    // 性能档的布点比门襟还疏，贴边的点全在缝线上，没有能独立活动的布面
-    if (detail !== DETAIL.fast) seams.push('rise-front');
+    // 动作用的网格布点比门襟还疏，门襟里片的点全在缝线上，没有能独立活动的布面，不单独成片
     const pieces = new Set(lined.panel.subarray(shell.panel.length));
     expect(pieces.size).toBe(seams.length);
     const free = (v: number) => v >= shell.pinned.length && !lined.pinned[v];
@@ -170,7 +170,7 @@ describe('衣服版型', () => {
       const seam = seams.find((name) => curves.get(name)!.some((v) => !shell.pinned[v] && rim.has(v)))!;
       expect(seam).toBeDefined();
       expect([...rim].some((v) => shell.pinned[v])).toBe(true);
-      expect([...rim].some(free)).toBe(seam !== 'rise-front');
+      expect([...rim].some(free)).toBe(true);
       expect(index.some((v) => free(v) && !rim.has(v))).toBe(true);
       seams.splice(seams.indexOf(seam), 1);
     }
@@ -271,9 +271,11 @@ describe('衣服版型', () => {
     const edge = (a: number, b: number) => Math.min(a, b) * mesh.positions.length + Math.max(a, b);
     const pressed = new Set(mesh.folds.filter((f) => f.angle !== 0).map(({ a, b }) => edge(a, b)));
     const marked = new Set<number>();
+    // 停稳后要加密的衣服显示时细分两次，第一次的中点是第二次里另一个三角形的角
+    const midpointAt = index.length === 16 * mesh.index.length ? (t: number, k: number) => 16 * t + 12 * k + 3 : (t: number, k: number) => 4 * t + 3 * k + 1;
     for (let t = 0; t < mesh.index.length; t += 3) {
       for (let k = 0; k < 3; k++) {
-        const midpoint = vertex[index[4 * t + 3 * k + 1]];
+        const midpoint = vertex[index[midpointAt(t, k)]];
         if (labels.get(midpoint)!.size > 1) marked.add(edge(mesh.index[t + k], mesh.index[t + (k + 1) % 3]));
       }
     }

@@ -9,41 +9,38 @@ const CENTER = 3u; // 中间一行的中线，即扣眼中心、钉扣点
 // 衬布把扣子的横向拉力摊到四周：正中为 1，隔一行或一列减半
 const LINING = array<f32, 9>(0.5, 0.25, 0.25, 1.0, 0.5, 0.5, 0.5, 0.25, 0.25);
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read_write> x: array<vec4f>;
+@group(0) @binding(1) var<storage, read> x: array<vec4f>;
 @group(0) @binding(2) var<storage, read> closures: array<Closure>;
 
 @compute @workgroup_size(64)
-fn solveButtons(@builtin(global_invocation_id) id: vec3u) {
+fn fastenButtons(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= arrayLength(&closures)) { return; }
   let f = closures[id.x];
-  let button = x[f.button[CENTER]];
-  let eye = x[f.eye[CENTER]];
   let along = normalize(x[f.eye[CENTER + 3u]].xyz - x[f.eye[CENTER - 3u]].xyz);
   let normal = normalize(cross(x[f.eye[CENTER + 2u]].xyz - x[f.eye[CENTER + 1u]].xyz, along));
-  let delta = button.xyz - eye.xyz;
+  let delta = x[f.button[CENTER]].xyz - x[f.eye[CENTER]].xyz;
   let height = dot(delta, normal);
   let onAxis = clamp(dot(delta, along), -f.slot.x, f.slot.x);
   let radial = delta - height * normal - onAxis * along;
-  let scale = 1.0 / (button.w + eye.w + params.tension);
   // 扣脚能在竖槽里滑动，抵到边缘才传力。整件衣服的横向拉力都经过扣点，只压在一个布点上会把它
   // 从门襟里拽出去，所以由衬布带着四周一起承担。两侧的权重相同，总动量不变。
-  let across = radial * max(0.0, 1.0 - f.slot.y / max(length(radial), 1e-9)) * scale;
+  let across = radial * max(0.0, 1.0 - f.slot.y / max(length(radial), 1e-9)) * params.button;
   // 扣面限制分离，只在扣点处压紧，留下局部的凹窝。靠得过近由布面自碰撞处理。
-  let press = normal * min(0.0, height + params.shankLength) * scale;
+  let press = normal * min(0.0, height + params.shankLength) * params.button;
   for (var k = 0u; k < 9u; k++) {
     let share = LINING[k] * across + select(vec3f(0.0), press, k == CENTER);
-    let e = f.eye[k];
-    let b = f.button[k];
-    x[e] += vec4f(share * x[e].w, 0.0);
-    x[b] -= vec4f(share * x[b].w, 0.0);
+    pull(f.eye[k], share);
+    pull(f.button[k], -share);
   }
 }
 
 @group(0) @binding(3) var<storage, read> pulls: array<vec4u>;
 @group(0) @binding(4) var<uniform> substep: vec4u;
 @group(0) @binding(5) var<storage, read> velocity: array<vec4f>;
+/** 没有弹力时各点到子步末的位置，见 motion.wgsl */
+@group(0) @binding(6) var<storage, read_write> goal: array<vec4f>;
 
-// 一次拨开动作，沿两片门襟的局部横向施加一对反向力，积分后仍由布料和碰撞约束限制位移。
+// 一次拨开动作，沿两片门襟的局部横向施加一对反向力，位移仍由布料的弹力和碰撞决定。
 @compute @workgroup_size(64)
 fn releaseButtons(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= arrayLength(&pulls)) { return; }
@@ -57,6 +54,6 @@ fn releaseButtons(@builtin(global_invocation_id) id: vec3u) {
   let speed = dot(velocity[pair.x].xyz - velocity[pair.y].xyz, direction);
   let force = direction * params.releaseForce * sin(3.14159265 * phase) * clamp(1.0 - speed / 0.65, 0.0, 1.0);
   let displacement = force * params.h * params.h;
-  x[pair.x] = vec4f(eye.xyz + displacement * eye.w, eye.w);
-  x[pair.y] = vec4f(button.xyz - displacement * button.w, button.w);
+  goal[pair.x] += vec4f(displacement * eye.w, 0.0);
+  goal[pair.y] -= vec4f(displacement * button.w, 0.0);
 }

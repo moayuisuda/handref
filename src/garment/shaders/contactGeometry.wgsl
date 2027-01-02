@@ -51,8 +51,8 @@ fn edgeGap(a: vec3f, b: vec3f, p: vec3f, q: vec3f, inside: bool) -> Gap {
   return out;
 }
 
-/** 线段 ab、pq 之间的距离（Ericson「Real-Time Collision Detection」5.1.9） */
-fn segmentDistance(a: vec3f, b: vec3f, p: vec3f, q: vec3f) -> f32 {
+/** 线段 ab、pq 上最近的两点在 b、q 端的权重（Ericson「Real-Time Collision Detection」5.1.9） */
+fn closestOnEdges(a: vec3f, b: vec3f, p: vec3f, q: vec3f) -> vec2f {
   let u = b - a;
   let v = q - p;
   let r = a - p;
@@ -69,7 +69,13 @@ fn segmentDistance(a: vec3f, b: vec3f, p: vec3f, q: vec3f) -> f32 {
     t = clamp(t, 0.0, 1.0);
     s = clamp((uv * t - ur) / uu, 0.0, 1.0);
   }
-  return length(r + u * s - v * t);
+  return vec2f(s, t);
+}
+
+/** 线段 ab、pq 之间的距离 */
+fn segmentDistance(a: vec3f, b: vec3f, p: vec3f, q: vec3f) -> f32 {
+  let at = closestOnEdges(a, b, p, q);
+  return distance(mix(a, b, at.x), mix(p, q, at.y));
 }
 
 fn pointSegmentDistance(p: vec3f, a: vec3f, b: vec3f) -> f32 {

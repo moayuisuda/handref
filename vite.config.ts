@@ -107,6 +107,8 @@ function assetHeaders(): Plugin {
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
   worker: { plugins: () => [compactWgsl()] },
+  // 神经优化器的权重，内嵌在布料 Worker 里
+  assetsInclude: ['**/*.f16.bin'],
   plugins: [publicFiles(), trackingAssets(), pageLanguage(), versionedPages(), assetHeaders()],
   // 构建的页面：工具与说明页（bench 等开发工具页不参与构建）
   build: {

@@ -67,7 +67,7 @@ function gather(values: ArrayLike<number>, size: number, indices: Uint32Array, .
 const shapeOf = async (options: DressOptions, restore?: Restore) => restore && 'preset' in restore ? bakedPose(options, restore) : restore;
 
 async function restoreTo(cloth: ClothSimulation, shape: Awaited<ReturnType<typeof shapeOf>>): Promise<boolean> {
-  return !!shape && cloth.restore({ pattern: cloth.pattern, ...shape }, !('settled' in shape) || shape.settled);
+  return !!shape && cloth.restore(shape, !('settled' in shape) || shape.settled);
 }
 
 /** 每片裁片各是一个线稿分区，缝线两侧编号不同，中间就有线 */

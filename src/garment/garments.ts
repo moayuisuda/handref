@@ -33,7 +33,10 @@ export const GARMENT_KINDS: readonly GarmentKind[] = [...TOP_KINDS, ...BOTTOM_KI
 /** 翻领在前中线两侧留出的半角（弧度），衬衫领座上沿与领面共用同一对端点。 */
 export const COLLAR_OPENING = 0.12;
 
-/** 机织布的面内刚度（N/m），方向按纸样的横纹、直纹。 */
+/**
+ * 布面内的拉伸刚度（N/m），方向按纸样的横纹、直纹。取的是看上去的软硬，比实物小得多：衣服被自重、动作带长一些才垂得顺；
+ * 照实物取，神经优化器每子步的几次迭代走不到平衡，布会像泡在水里一样落不下来
+ */
 export interface Weave {
   weft: number;
   warp: number;
@@ -48,9 +51,13 @@ export function bendingRigidity({ rigidity, sharpness }: Fabric): number {
 export interface Fabric {
   /** 面密度（kg/m²） */
   density: number;
-  /** 沿网格边的拉伸柔度（m/N），或按纸样经纬解算的机织布 */
-  stretch: number | Weave;
-  /** 经向相对纬向的受压柔度倍数。经向顺裁片纵轴，等向面料不区分。 */
+  stretch: Weave;
+  /**
+   * 纬向受压时的刚度（N/m）：布一压就塌成小于网格的细褶，只用很小的力抵抗。压缩也按几乎不可伸缩处理时，
+   * 肘弯里挤在一起的布没有地方可去，拉伸、弯曲、自碰撞互相拉锯，一直抖动
+   */
+  compression: number;
+  /** 经向相对纬向的受压柔度倍数，不设时两个方向一样。经向顺裁片纵轴 */
   warpCompression?: number;
   /**
    * 抗弯刚度（N·m）：越大越挺括，褶子越大越少。与面密度一起决定面料的「抗弯长度」(刚度 / 单位面积重量)^⅓，
@@ -66,11 +73,13 @@ export interface Fabric {
    * 羽绒服要大于绗缝的鼓起高度（鼓起只加在显示上，不参与碰撞）
    */
   thickness: number;
+  /** 两层布压在一起时的刚度（N/m） */
+  contact: number;
   /** 两层布贴在一起时中面的距离（米），默认各占一个 thickness。薄布的 thickness 是为了包住人台而加大的，叠在一起时照它隔开，看着就是隔空顶着 */
   layerGap?: number;
   /** 与人台的摩擦系数 */
   friction: number;
-  /** 速度阻尼（1/秒） */
+  /** 空气阻尼（1/秒）。神经优化器没走到平衡的残差本身也起阻尼作用，再大，宽大的衣身就慢得落不下来 */
   damping: number;
 }
 
@@ -96,10 +105,12 @@ interface CommonSpec {
   kind: GarmentKind;
   /** 衣身布料的底色，未染色时用本白。 */
   clothColor?: string;
-  /** 网格的边长（米）：褶子越细需要越密 */
+  /** 动作中网格的边长（米）：布层越密、褶子越细，需要越密 */
   cell: number;
-  /** 模型精度调低时，边长最多放到这么大（米）。不设就不限 */
-  coarsest?: number;
+  /** 停稳后把每个三角形分成四个再算几帧，补上粗网格装不下的细褶（refineGarment.ts） */
+  refined: boolean;
+  /** 每子步由神经优化器改进几次，不设时用 clothTime.ts 的 MOTION */
+  iterations?: number;
   fabric: Fabric;
   /** 羽绒服的绗缝；其他衣服为 null */
   quilting: Quilting | null;
@@ -363,40 +374,38 @@ export function tunedFabric({ fabric }: GarmentSpec, { stiffness, sharpness }: F
 
 /**
  * 浴衣的コーマ地：平织棉布。一反 13 m × 37.5 cm 重约 535 g（綿紅梅），合 0.11 kg/m²。
- * 没有找到浴衣地的 KES 实测，抗弯与经纬刚度沿用同为纯棉平织的府绸：7.5e-6 N·m 合 0.077 gf·cm²/cm，
+ * 没有找到浴衣地的 KES 实测，抗弯沿用同为纯棉平织的府绸：7.5e-6 N·m 合 0.077 gf·cm²/cm，
  * 在 20–40 支棉平布实测的 0.018–0.119 之间。洗过水、不上浆，折痕比府绸圆一些。
- * 剪切取洗用过的纯棉床单实测的平均 0.85 gf/(cm·°)，合 48 N/m。再硬，举手时肩上的布斜着挤不开，皱得比网格还细。
  * 摩擦取棉平布对光滑表面实测的 0.15（人台不是皮肤）。袖子宽大，再涩就会被手臂带着拧过去，自己坠不回来。
  */
-const softWeave: Weave = { weft: 1600, warp: 2400, shear: 48 };
-const yukataCloth: Fabric = { density: 0.11, stretch: softWeave, rigidity: 7.5e-6, sharpness: 0.4, thickness: 0.0035, layerGap: 0.0025, friction: 0.15, damping: 3 };
+const yukataCloth: Fabric = { density: 0.11, stretch: { weft: 20, warp: 10, shear: 20 }, compression: 4, rigidity: 7.5e-6, sharpness: 0.4, thickness: 0.0035, contact: 200, layerGap: 0.0025, friction: 0.15, damping: 1 };
 
 /**
  * 大袖衫的厚绸：照穿着照里袖子成片垂下、褶子宽而长的样子选的，没有找到实物的克重和 KES 实测。
  * 面密度取缎、锦一类较厚丝织物常见的约 120 g/m²；抗弯使布自然弯折约 2.4cm。再软，褶子比网格还小，腋下多出的布揉成碎皱；
- * 再硬一倍，袖子像纸板一样撑开。经纬、剪切刚度和摩擦沿用克重相近的浴衣地。
+ * 再硬一倍，袖子像纸板一样撑开。摩擦沿用克重相近的浴衣地。
  */
-const heavySilk: Fabric = { ...yukataCloth, density: 0.12, rigidity: 1.6e-5, sharpness: 0.2 };
+const heavySilk: Fabric = { ...yukataCloth, density: 0.12, stretch: { weft: 15, warp: 8, shear: 15 }, rigidity: 1.6e-5, sharpness: 0.2 };
 
 /** 面料：同一种衣服不论版型都相同 */
 const FABRICS: Record<GarmentKind, Fabric> = {
   // 薄而挺的府绸：褶子是少数几道利落的折痕，之间是平整的面
-  shirt: { density: 0.13, stretch: { weft: 1600, warp: 2400, shear: 144 }, rigidity: 7.5e-6, sharpness: 0.55, thickness: 0.0035, friction: 0.5, damping: 3 },
+  shirt: { density: 0.13, stretch: { weft: 15, warp: 8, shear: 15 }, compression: 4, contact: 200, rigidity: 7.5e-6, sharpness: 0.55, thickness: 0.0035, friction: 0.5, damping: 1 },
   // 羊毛呢加里布：褶子大而圆，但垂得下来
-  coat: { density: 0.6, stretch: 1e-7, rigidity: 1.2e-5, sharpness: 0.2, thickness: 0.008, friction: 0.6, damping: 3 },
+  coat: { density: 0.6, stretch: { weft: 20, warp: 8, shear: 20 }, compression: 9, contact: 200, rigidity: 1.2e-5, sharpness: 0.2, thickness: 0.008, friction: 0.6, damping: 1 },
   // 充了绒的尼龙
-  down: { density: 0.35, stretch: 1e-7, rigidity: 1.5e-4, sharpness: 0.2, thickness: 0.016, friction: 0.6, damping: 4 },
-  // 混纺斜纹：褶面平整，有分量，走动时一片片摆开。多层褶裥的查找占显卡一半以上的时间，而整条裙子跟着人台走，相对移动慢，不必查得那么勤
-  pleated: { density: 0.22, stretch: 1e-7, rigidity: 2.4e-5, sharpness: 0.5, thickness: 0.0018, friction: 0.3, damping: 2 },
+  down: { density: 0.35, stretch: { weft: 20, warp: 8, shear: 20 }, compression: 4, contact: 200, rigidity: 1.5e-4, sharpness: 0.2, thickness: 0.016, friction: 0.6, damping: 1.2 },
+  // 混纺斜纹：褶面平整，有分量，走动时一片片摆开。一圈几十道褶叠在一起，层间要硬一些才不会压扁
+  pleated: { density: 0.22, stretch: { weft: 40, warp: 20, shear: 40 }, compression: 4, contact: 500, rigidity: 2.4e-5, sharpness: 0.5, thickness: 0.0018, friction: 0.3, damping: 1 },
   // 人造丝、薄羊毛：软而垂，褶从腰一直流到裙摆
-  skirt: { density: 0.2, stretch: 1e-7, rigidity: 8e-6, sharpness: 0.15, thickness: 0.003, friction: 0.35, damping: 2 },
+  skirt: { density: 0.2, stretch: { weft: 15, warp: 8, shear: 15 }, compression: 4, contact: 200, rigidity: 8e-6, sharpness: 0.15, thickness: 0.003, friction: 0.35, damping: 0.6 },
   // 精纺毛料沿直丝较易受压，横向保留裤管的围度。弯曲后回弹，避免屈服软化把整道褶子集中到单条网格边。
-  trousers: { density: 0.28, stretch: softWeave, warpCompression: 3.5, rigidity: 1e-5, bending: 'elastic', sharpness: 0.45, thickness: 0.0025, friction: 0.25, damping: 3 },
+  trousers: { density: 0.28, stretch: { weft: 40, warp: 40, shear: 48 }, compression: 30, warpCompression: 2, contact: 200, rigidity: 1e-5, bending: 'elastic', sharpness: 0.45, thickness: 0.0025, friction: 0.25, damping: 1 },
   // 比府绸硬一倍，略高于棉平布实测的上限：布自然弯折约 2.4cm，比网格宽。再软，肘弯里的褶子细过网格，挤成一个尖点
   yukata: { ...yukataCloth, rigidity: 1.5e-5 },
   daxiushan: heavySilk,
-  // 蹲、跪时大腿把竖向的布挤到腰头下，细皱比网格还密，由经向受压吸收
-  yukataSkirt: { ...yukataCloth, stretch: 1e-7, warpCompression: 12.5 },
+  // 蹲、跪时大腿把竖向的布挤到腰头下，细皱比网格还密，与西裤一样由经向受压吸收
+  yukataSkirt: { ...yukataCloth, warpCompression: 4 },
 };
 
 /** 棉布没有绒光，比府绸更哑 */
@@ -464,7 +473,8 @@ const maleShirt: TopSpec = {
   sleeve: maleSleeve,
   collar: { neckline: 63, stand: 0.032, fall: { width: 0.05, point: 0.032 } },
   buttons: SHIRT_BUTTONS,
-  cell: 0.016,
+  cell: 0.032,
+  refined: true,
   fabric: FABRICS.shirt,
   quilting: null,
 };
@@ -489,7 +499,8 @@ const maleCoat: TopSpec = {
   sleeve: coatSleeve,
   collar: { neckline: 61, stand: 0.03, fall: { width: 0.062, point: 0.035 } },
   buttons: 5,
-  cell: 0.018,
+  cell: 0.036,
+  refined: true,
   fabric: FABRICS.coat,
   quilting: null,
 };
@@ -516,7 +527,8 @@ const maleDown: TopSpec = {
   // 立领：充了绒的高领座，不翻下来
   collar: { neckline: 63, stand: 0.04, fall: null },
   buttons: 0,
-  cell: 0.018,
+  cell: 0.036,
+  refined: true,
   fabric: FABRICS.down,
   quilting: { spacing: 0.1, puff: 0.014 },
 };
@@ -625,9 +637,9 @@ const yukata: RobeSpec = {
   hem: { height: 0.04, rise: { outer: 0.015, inner: 0.04 } },
   skirt: [[0.98, 0.18, 0.128, 0.018], [0.9, 0.196, 0.13, 0.002], [0.6, 0.182, 0.132, 0.012], [0.04, 0.162, 0.14, 0.02]],
   obi: { top: 1.227, bottom: 1.082, bow: { span: 0.3, width: 0.145 } },
-  cell: 0.019,
   // 帯里叠着七层布，层与层只隔 3 毫米，格子再粗就互相穿过
-  coarsest: 0.027,
+  cell: 0.02375,
+  refined: false,
   fabric: FABRICS.yukata,
   quilting: null,
 };
@@ -644,8 +656,8 @@ const daxiushan: OpenRobeSpec = {
   sleeve: { span: 1.01, join: 0.506, root: 0.356, deepest: 0.722, opening: 0.705, corner: 0.317, round: 0.05 },
   slit: 0.29,
   band: 0.089,
-  // 这件衣服的布是衬衫的几倍，默认又吹着风、一直在算：格子再密就卡
-  cell: 0.02,
+  cell: 0.04,
+  refined: true,
   fabric: FABRICS.daxiushan,
   quilting: null,
 };
@@ -666,7 +678,10 @@ const pleated: PleatedSpec = {
   yoke: { depth: 0.16, flare: 0.44 },
   flare: 0.2,
   crease: 1.7 * RIGHT_ANGLE,
+  // 每道褶至少要几格，不能粗，停稳后也就不必加密
   cell: 0.0155,
+  refined: false,
+  iterations: 5,
   fabric: FABRICS.pleated,
   quilting: null,
 };
@@ -677,7 +692,8 @@ const skirt: FlaredSpec = {
   waist,
   length: 0.86,
   sweep: 2.4 * RIGHT_ANGLE,
-  cell: 0.021,
+  cell: 0.042,
+  refined: true,
   fabric: FABRICS.skirt,
   quilting: null,
 };
@@ -696,9 +712,8 @@ const trousers: TrousersSpec = {
   leg: { thigh: [0.089, 0.1], knee: [0.081, 0.09], hem: [0.067, 0.079] },
   hem: 0,
   crease: 0.8 * RIGHT_ANGLE,
-  cell: 0.017,
-  // 性能档保留约一半面布点，给屈膝时的布层接触留出分辨率。面料软硬不决定网格密度。
-  coarsest: 0.025,
+  cell: 0.034,
+  refined: true,
   fabric: FABRICS.trousers,
   quilting: null,
 };
@@ -716,7 +731,8 @@ const yukataSkirt: WrapSpec = {
   shaping: { take: 0.035, depth: 0.18 },
   girth: 0.95,
   rise: { outer: 0.02, inner: 0.05 },
-  cell: 0.018,
+  cell: 0.036,
+  refined: true,
   fabric: FABRICS.yukataSkirt,
   quilting: null,
 };
@@ -775,19 +791,18 @@ export function sizedGarment(spec: GarmentSpec, pleatedLength: number | null, sl
   return spec.style === 'pleated' && pleatedLength !== null ? resizePleats(spec, pleatedLength) : spec;
 }
 
-/** 模型精度的两档，对所有衣服生效：网格点数是版型原本的几倍。性能优先时网格稀疏，算得快 */
+/** 模型精度的两档，对所有衣服生效：显示的网格点数是版型原本的几倍。性能优先时停稳后不加密，算得快 */
 export const DETAIL = { fast: 0.25, fine: 1 } as const;
 
 /**
- * 网格的点数减到原来的 detail 倍，成衣尺寸不变。百褶裙的竖线要落在折痕上，每个褶按整数格减，横线跟着走；
+ * 换成精度 detail 下的网格，成衣尺寸不变。性能档只留动作中的网格。百褶裙的竖线要落在折痕上，每个褶按整数格减，横线跟着走；
  * 腰头和紧挨着它叠起的几层（cell、stack）不变：那几层只隔几毫米，换了疏密就会互相穿过。
  * 过膝处（knee）也不变：坐、跪时它堆在脚边，粗了会揉成一团
  */
 export function remeshed(spec: GarmentSpec, detail: number): GarmentSpec {
   if (detail === 1) return spec;
-  const share = Math.sqrt(detail);
-  if (spec.style !== 'pleated') return { ...spec, cell: Math.min(spec.cell / share, spec.coarsest ?? Infinity) };
-  const { forward, back } = spec.folds.body;
+  if (spec.style !== 'pleated') return { ...spec, refined: false };
+  const share = Math.sqrt(detail), { forward, back } = spec.folds.body;
   return { ...spec, folds: { ...spec.folds, body: { forward: Math.round(forward * share), back: Math.round(back * share) } } };
 }
 

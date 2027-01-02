@@ -1,24 +1,34 @@
-// 逐点的步骤：积分，离人台、锚点的约束，由位移求速度
+// 逐点的步骤。每个子步求隐式积分的极小点：½ m |x − goal|² / h² + 布的弹性、接触的能量，goal 为没有弹力时到达的位置。
+// 先走到大致的位置（proposeStart），再由神经优化器（nedo/network.wgsl）反复改进：求梯度，按网络给的位移走，投影到人台、锚点允许的范围，
+// 最后截断到布面不会互相穿过为止（contactSolve.wgsl）
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> x: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> previous: array<vec4f>;
+/** w 为上一子步实际得到了几成的重力和风：悬空下落时为 1，挂住、放稳时为 0 */
 @group(0) @binding(3) var<storage, read_write> velocity: array<vec4f>;
-/** 锚点这一帧末的位置；w 为各点沿锚点法线向内最多移动的距离 */
-@group(0) @binding(4) var<storage, read> anchor: array<vec4f>;
-/** 人台每子步带着各点走的位移（一帧内匀速） */
-@group(0) @binding(5) var<storage, read> carried: array<vec4f>;
-/** 锚点处衣服的外法线：后挡的方向；w 为离锚点的最大距离 */
-@group(0) @binding(6) var<storage, read> anchorNormal: array<vec4f>;
-/** 人台在各点附近的切平面：法线，w 为偏移；第二个数组为那里的人台表面一帧内的位移，w 为会不会碰到 */
-@group(0) @binding(7) var<storage, read> plane: array<vec4f>;
-@group(0) @binding(8) var<storage, read> sweep: array<vec4f>;
+@group(0) @binding(4) var<storage, read> tethers: array<Tether>;
+@group(0) @binding(5) var<storage, read> bodies: array<Nearby>;
 /** 这是第几个子步（从 1 开始） */
 @group(0) @binding(9) var<uniform> substep: vec4u;
-/** 袖头滑动的方向，只能从锚点往这个方向去；其余各点为 0 */
-@group(0) @binding(12) var<storage, read> slide: array<vec4f>;
 /** 风的加速度 */
 @group(0) @binding(13) var<storage, read> push: array<vec4f>;
+
+/** 没有弹力时各点到子步末的位置 */
+@group(0) @binding(10) var<storage, read_write> goal: array<vec4f>;
+/** 这次迭代想走到的位置；w 见 RUB */
+@group(0) @binding(11) var<storage, read_write> candidate: array<vec4f>;
+/** 能量梯度（牛），能动的点 w 为 1 */
+@group(0) @binding(14) var<storage, read_write> gradient: array<vec4f>;
+@group(0) @binding(16) var<storage, read_write> lastGradient: array<vec4f>;
+@group(0) @binding(17) var<storage, read_write> lastMove: array<vec4f>;
+@group(0) @binding(18) var<storage, read> direction: array<vec4f>;
+@group(0) @binding(19) var<storage, read> pace: vec4f;
+/** 各点最多走想走的位移的几成（非负浮点数的位模式） */
+@group(0) @binding(21) var<storage, read_write> fraction: array<atomic<u32>>;
+/** 上次查找接触时各点的位置、预计的位移 */
+@group(0) @binding(22) var<storage, read> searched: array<vec4f>;
+@group(0) @binding(23) var<storage, read> moves: array<Move>;
 
 struct Grip {
   goal: vec3f,
@@ -42,8 +52,8 @@ fn alongBody(offset: vec3f) -> vec3f {
   for (var i = 0u; i < u32(grip.count); i++) {
     let v = u32(grip.points[i].x);
     for (var o = v; o < 2u * params.vertexCount; o += params.vertexCount) {
-      let gap = dot(plane[o].xyz, x[v].xyz) + plane[o].w - params.thickness;
-      if (sweep[o].w > 0.0 && gap < gripTravel(params)) { out += plane[o].xyz * grip.points[i].y; }
+      let gap = dot(bodies[o].plane.xyz, x[v].xyz) + bodies[o].plane.w - params.thickness;
+      if (bodies[o].sweep.w > 0.0 && gap < params.gripTravelLimit) { out += bodies[o].plane.xyz * grip.points[i].y; }
     }
   }
   let size = length(out);
@@ -54,7 +64,7 @@ fn alongBody(offset: vec3f) -> vec3f {
 
 fn gripStep(center: vec3f) -> vec3f {
   let offset = alongBody(grip.goal - center) * (1.0 - exp(-100.0 * params.h));
-  let limit = min(gripTravel(params), params.gripTravelLimit);
+  let limit = params.gripTravelLimit;
   return limited(offset, limit);
 }
 
@@ -75,7 +85,7 @@ fn holdFabric() {
   grip.applied = vec4f(total, grip.applied.w);
   for (var i = 0u; i < u32(grip.count); i++) {
     let v = u32(grip.points[i].x);
-    if (x[v].w > 0.0 && grip.points[i].y > 0.0) { x[v] += vec4f(correction, 0.0); }
+    if (x[v].w > 0.0 && grip.points[i].y > 0.0) { goal[v] += vec4f(correction, 0.0); }
   }
 }
 
@@ -91,7 +101,7 @@ fn pullFabric() {
     motion += velocity[v].xyz * w;
   }
   // 抓住命中点所在的整小片布，给它共同的速度增量，保留各点之间的相对运动。
-  // 每步不越过半个层间距，也不超出碰撞预测范围。靠近固定缝线时只带动自由点。
+  // 每步不超出碰撞预测范围。靠近固定缝线时只带动自由点。
   let delta = gripStep(center);
   let limit = GRIP_ACCELERATION * params.h;
   let dv = limited(delta / params.h - motion, limit);
@@ -103,87 +113,212 @@ fn pullFabric() {
 }
 
 @compute @workgroup_size(64)
-fn integrate(@builtin(global_invocation_id) id: vec3u) {
+fn predict(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= params.vertexCount) { return; }
   let at = x[i];
   previous[i] = at;
-  if (at.w == 0.0) {
-    let left = params.substeps - f32(substep.x);
-    x[i] = vec4f(anchor[i].xyz - carried[i].xyz * left, 0.0);
+  goal[i] = vec4f(at.xyz + velocity[i].xyz * (params.drag * params.h) + fall(i), 0.0);
+}
+
+struct Rider {
+  pin: u32,
+  share: f32,
+}
+@group(0) @binding(25) var<storage, read> riders: array<Rider>;
+
+/** 固定点这一子步末的位置 */
+fn pinned(i: u32) -> vec3f { return tethers[i].anchor.xyz - tethers[i].carried.xyz * (params.substeps - f32(substep.x)); }
+
+// 固定点一步能走过好几个布层间距，而布每次迭代只能走到下一层布跟前，褶裥的腰头会从下面的布里穿过去。
+// 所以附近的布先随最近的固定点平移：同一处的几层布走得一样远，不会互相穿过。这只是换个起点，速度仍按 previous 算
+@compute @workgroup_size(64)
+fn ride(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount || riders[i].share == 0.0) { return; }
+  let pin = riders[i].pin;
+  x[i] += vec4f((pinned(pin) - previous[pin].xyz) * riders[i].share, 0.0);
+}
+
+/** 离表面这么近（米）就算贴着：推出来之后的舍入误差 */
+const TOUCH = 2e-6;
+/** candidate.w：第一步按陷进去的深度算摩擦；之后记下被静摩擦抓住的点贴着第几个表面（从 1 开始），没有为 0 */
+const RUB = -1.0;
+
+/** 重力和风一个子步内带来的位移 */
+fn fall(i: u32) -> vec3f { return (params.gravity + push[i].xyz) * (params.drag * params.h * params.h); }
+
+// 重力、风按上一子步实际得到的比例算（NeDO 的 adaptive 起点）：挂稳的布从原处开始找，不必每子步先落下去再拉回来
+@compute @workgroup_size(64)
+fn proposeStart(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i < params.vertexCount) { candidate[i] = vec4f(goal[i].xyz - fall(i) * (1.0 - velocity[i].w), RUB); }
+}
+
+fn passed() -> f32 { return f32(substep.x) / params.substeps; }
+
+const SURFACES = SUPPORTS + 2u;
+/** 地面、凳子，最后是人台的两侧 */
+fn surfaceAt(k: u32, i: u32, p: vec3f) -> Surface {
+  if (k < SUPPORTS) { return supportSurface(k, p, passed()); }
+  let body = bodies[i + (k - SUPPORTS) * params.vertexCount];
+  if (body.sweep.w == 0.0) { return Surface(vec3f(0.0), NOWHERE, vec3f(0.0)); }
+  let n = body.plane.xyz;
+  return Surface(n, params.thickness - (dot(n, p) + body.plane.w + (1.0 - passed()) * dot(n, body.sweep.xyz)), body.sweep.xyz / params.substeps);
+}
+
+// 下装坐下时腰头一帧能移动一整个网格，限位也要与固定点同步推进。
+fn anchorNow(i: u32) -> vec3f { return select(tethers[i].anchor.xyz, pinned(i), params.floor == 0.0); }
+
+/** 已到尽头的限制承担朝外的力：outward 为限制不许去的方向，g 里朝那边推的部分去掉 */
+fn borne(g: vec3f, outward: vec3f, atLimit: bool) -> vec3f {
+  return g - outward * select(0.0, min(0.0, dot(g, outward)), atLimit);
+}
+
+// 锚点的限制已经到头时，朝外的力由它承担，布再用力也不会动。不扣掉的话，几个绷死的点会一直占着网络的注意
+fn bear(i: u32, p: vec3f, pulled: vec3f) -> vec3f {
+  var g = pulled;
+  let at = anchorNow(i);
+  let away = p - at;
+  let far = length(away);
+  let leash = tethers[i].normal.w;
+  let n = tethers[i].normal.xyz;
+  let s = tethers[i].slide.xyz;
+  g = borne(g, away / max(far, 1e-9), leash >= 0.0 && far >= leash - TOUCH);
+  g = borne(g, -n, dot(away, n) <= TOUCH - tethers[i].anchor.w);
+  g = borne(g, -s, any(s != vec3f(0.0)) && dot(away, s) <= TOUCH);
+  return g;
+}
+
+fn along(v: vec3f, normal: vec3f) -> vec3f { return v - normal * dot(v, normal); }
+
+// 能量梯度。压在表面上的力由表面承担，只剩沿表面的分力；它不足以克服静摩擦时这一点就不动，否则再减去滑动摩擦
+@compute @workgroup_size(64)
+fn gatherGradient(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  let pulled = vec3f(vec3i(atomicExchange(&force[3u * i], 0), atomicExchange(&force[3u * i + 1u], 0), atomicExchange(&force[3u * i + 2u], 0))) / NEWTON;
+  candidate[i].w = 0.0;
+  if (x[i].w == 0.0) {
+    gradient[i] = vec4f(0.0);
     return;
   }
-  let v = (velocity[i].xyz + (params.gravity + push[i].xyz) * params.h) * params.drag;
-  velocity[i] = vec4f(v, 0.0);
-  x[i] = vec4f(at.xyz + v * params.h, at.w);
-}
-
-/** 地面与圆凳（竖直的圆柱，上沿倒圆角）：离它们不到布的厚度的推出来 */
-fn supported(at: vec3f, from_: vec3f, t: f32) -> vec3f {
-  var p = at;
-  let top = mix(params.stoolFrom, params.stoolTo, t);
-  if (top > params.floor) {
-    let drift = vec3f(0.0, (params.stoolTo - params.stoolFrom) / params.substeps, 0.0);
-    let board = params.boardRound > 0.0;
-    if (board) { p = onBoard(p, from_, top, drift); }
-    let columnTop = select(top, top - 2.0 * params.boardY, board);
-    let r = select(params.stoolRound, 0.0, board);
-    let axis = vec2f(p.x, p.z - params.stoolZ);
-    let d = length(axis);
-    let outward = axis / max(d, 1e-9);
-    let q = vec2f(d - params.stoolRadius + r, p.y - columnTop + r);
-    let corner = length(max(q, vec2f(0.0)));
-    let depth = params.thickness - (corner + min(max(q.x, q.y), 0.0) - r);
-    if (depth > 0.0) {
-      var n = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), q.x > q.y);
-      if (corner > 0.0) { n = max(q, vec2f(0.0)) / corner; }
-      p = rest(p, from_, vec3f(outward.x * n.x, n.y, outward.y * n.x), depth, drift);
+  let p = x[i].xyz;
+  let inertia = 1.0 / (x[i].w * params.h * params.h);
+  var g = (p - goal[i].xyz) * inertia - pulled;
+  for (var k = 0u; k < SURFACES; k++) {
+    let surface = surfaceAt(k, i, p);
+    let load = dot(g, surface.normal);
+    if (surface.depth < -TOUCH || load <= 0.0) { continue; }
+    g -= surface.normal * load;
+    let slip = along(p - previous[i].xyz - surface.drift, surface.normal);
+    let hold = g - inertia * slip;
+    let limit = params.friction * load;
+    if (length(hold) <= limit) {
+      g = vec3f(0.0);
+      candidate[i].w = f32(k + 1u);
+      continue;
     }
+    let distance = length(slip);
+    g += select(-hold / length(hold), slip / max(distance, 1e-12), distance > 1e-9) * limit;
   }
-  let sunk = params.floor + params.thickness - p.y;
-  if (sunk > 0.0) { p = rest(p, from_, vec3f(0.0, 1.0, 0.0), sunk, vec3f(0.0)); }
-  return p;
+  gradient[i] = vec4f(bear(i, p, g), 1.0);
 }
 
-// 长程约束、后挡、袖头的滑动方向，再推离地面、凳子，最后推离人台：接触处相对人台表面的切向滑动按库仑摩擦抵消
-@compute @workgroup_size(64)
-fn constrain(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x;
-  if (i >= params.vertexCount || x[i].w == 0.0) { return; }
-  let left = params.substeps - f32(substep.x);
-  // 下装坐下时腰头一帧能移动一整个网格，限位也要与固定点同步推进。
-  let a = anchor[i] - select(vec4f(0), carried[i] * left, params.floor == 0.0);
-  var p = x[i].xyz;
-  let away = p - a.xyz;
+/** 推离第 k 个表面并受摩擦；w 为 1 表示碰到了。人台的一侧没碰到时为零，不参与平均 */
+fn restOn(k: u32, i: u32, from_: vec3f, held: f32) -> vec4f {
+  let surface = surfaceAt(k, i, from_);
+  let stuck = held == f32(k + 1u);
+  if (surface.depth <= 0.0 && !stuck) { return select(vec4f(0.0), vec4f(from_, 0.0), k < SUPPORTS); }
+  let p = from_ + surface.normal * max(surface.depth, 0.0);
+  let slip = along(p - previous[i].xyz - surface.drift, surface.normal);
+  var rub = 0.0;
+  if (stuck) { rub = 1.0; }
+  else if (held == RUB) { rub = min(1.0, params.friction * surface.depth / max(length(slip), 1e-12)); }
+  return vec4f(p - slip * rub, 1.0);
+}
+
+// 长程约束、后挡、袖头的滑动方向，再推离地面、凳子，最后推离人台
+fn constrained(i: u32, wanted: vec4f) -> vec4f {
+  if (previous[i].w == 0.0) { return vec4f(pinned(i), 0.0); }
+  let at = anchorNow(i);
+  var p = wanted.xyz;
+  let held = wanted.w;
+  let away = p - at;
   let far = length(away);
-  let leash = anchorNormal[i].w;
-  if (leash >= 0.0 && far > leash) { p = a.xyz + away * (leash / far); }
-  let n = anchorNormal[i].xyz;
-  let along = dot(p - a.xyz, n);
-  if (along < -a.w) { p += n * (-a.w - along); }
-  let s = slide[i].xyz;
-  p += s * max(0.0, -dot(p - a.xyz, s));
-  let t = f32(substep.x) / params.substeps;
-  p = supported(p, previous[i].xyz, t);
-  // 两侧都碰到时取平均，布停在正中间
-  var pushed = vec3f(0.0);
-  var sides = 0.0;
-  for (var o = i; o < 2u * params.vertexCount; o += params.vertexCount) {
-    if (sweep[o].w == 0.0) { continue; }
-    let m = plane[o].xyz;
-    let depth = params.thickness - (dot(m, p) + plane[o].w + (1.0 - t) * dot(m, sweep[o].xyz));
-    if (depth > 0.0) {
-      pushed += rest(p, previous[i].xyz, m, depth, sweep[o].xyz / params.substeps);
-      sides += 1.0;
-    }
-  }
-  if (sides > 0.0) { p = pushed / sides; }
-  x[i] = vec4f(p, x[i].w);
+  let leash = tethers[i].normal.w;
+  if (leash >= 0.0 && far > leash) { p = at + away * (leash / far); }
+  let n = tethers[i].normal.xyz;
+  p += n * max(0.0, -tethers[i].anchor.w - dot(p - at, n));
+  let s = tethers[i].slide.xyz;
+  p += s * max(0.0, -dot(p - at, s));
+  for (var k = 0u; k < SUPPORTS; k++) { p = restOn(k, i, p, held).xyz; }
+  // 人台两侧都碰到时取平均，布停在正中间
+  let sides = restOn(SUPPORTS, i, p, held) + restOn(SUPPORTS + 1u, i, p, held);
+  if (sides.w > 0.0) { p = sides.xyz / sides.w; }
+  return vec4f(p, held);
+}
+
+@compute @workgroup_size(64)
+fn constrainStart(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < params.vertexCount) { candidate[id.x] = constrained(id.x, candidate[id.x]); }
+}
+
+/** 按网络给的方向、步长走，再投影回限制以内 */
+@compute @workgroup_size(64)
+fn propose(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i < params.vertexCount) { candidate[i] = constrained(i, vec4f(x[i].xyz + exp(pace.xyz) * direction[i].xyz, candidate[i].w)); }
+}
+
+/** p 离 center 超过 radius 时拉回到这么远 */
+fn within(p: vec3f, center: vec3f, radius: f32) -> vec3f {
+  let away = p - center;
+  return center + away * min(1.0, radius / max(length(away), 1e-12));
+}
+
+// 沿分界面滑动，并且不走出查找接触时预计的范围：余量 slack 由一对接触的两侧各占一半，离预计走过的这一段不超过它，
+// 就碰不到没有登记过的布
+@compute @workgroup_size(64)
+fn applyDetour(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  let wanted = candidate[i].xyz + takeDetour(i);
+  let time = (f32((substep.x - 1u) % u32(params.searchInterval)) + 1.0) / params.searchInterval;
+  let start = searched[i].xyz + moves[i].led * time;
+  let own = moves[i].own;
+  let gone = clamp(dot(wanted - start, own) / max(dot(own, own), 1e-12), 0.0, time);
+  candidate[i] = vec4f(within(wanted, start + own * gone, params.slack / 2.0), candidate[i].w);
+}
+
+// 走到 candidate，布面快要相碰的停在半路（contactSolve.wgsl 的 truncate）。固定点总要跟着锚点
+fn advance(i: u32) -> vec3f {
+  let share = bitcast<f32>(atomicExchange(&fraction[i], bitcast<u32>(1.0)));
+  let from_ = x[i];
+  let p = select(mix(from_.xyz, candidate[i].xyz, share), candidate[i].xyz, from_.w == 0.0);
+  x[i] = vec4f(p, from_.w);
+  return p - from_.xyz;
+}
+
+@compute @workgroup_size(64)
+fn commitStart(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < params.vertexCount) { _ = advance(id.x); }
+}
+
+@compute @workgroup_size(64)
+fn commit(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= params.vertexCount) { return; }
+  lastMove[i] = vec4f(advance(i), 0.0);
+  lastGradient[i] = gradient[i];
 }
 
 @compute @workgroup_size(64)
 fn updateVelocity(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= params.vertexCount) { return; }
-  velocity[i] = vec4f((x[i].xyz - previous[i].xyz) / params.h, 0.0);
+  let v = (x[i].xyz - previous[i].xyz) / params.h;
+  let f = fall(i);
+  let gained = (v - velocity[i].xyz * params.drag) * params.h;
+  velocity[i] = vec4f(v, clamp(dot(gained, f) / max(dot(f, f), 1e-20), 0.0, 1.0));
 }

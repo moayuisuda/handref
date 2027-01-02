@@ -68,6 +68,9 @@ export interface GarmentMesh extends ClothPattern {
   positions: Float32Array;
   /** 网格的边长（米） */
   cell: number;
+  /** 停稳后要不要加密，动作中每子步改进几次（CommonSpec） */
+  refined: boolean;
+  iterations?: number;
   /** 裁片图的大小与各片的轮廓、明线、绗线（画缝线用，SeamTexture） */
   sheet: CutSheet;
   /** 每个三角形所属的版片 */
@@ -113,10 +116,11 @@ export const TETHER = 0.12;
  *   3. 蒙皮权重、锚点、离人台的距离，与翻领、纽扣、皮带。
  */
 export function buildGarment(spec: GarmentSpec, figure = wearer(spec)): GarmentMesh {
-  return { ...construct(spec, figure), stand: standingAngles(spec.kind), dressing: dressingPath(spec.kind) };
+  const { refined, iterations } = spec;
+  return { ...construct(spec, figure), refined, iterations, stand: standingAngles(spec.kind), dressing: dressingPath(spec.kind) };
 }
 
-type Constructed = Omit<GarmentMesh, 'stand' | 'dressing'>;
+type Constructed = Omit<GarmentMesh, 'refined' | 'iterations' | 'stand' | 'dressing'>;
 
 function construct(spec: GarmentSpec, figure: Figure): Constructed {
   const bind = bindFrames(spec, figure);

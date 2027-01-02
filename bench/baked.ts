@@ -42,6 +42,7 @@ async function simulatePosed(cloth: ClothSimulation, { kind }: DressOptions, pre
     cloth.head(torsoForwardKinematics(current, createFrames(figure), goal.stool > 0));
     if (!await cloth.step(GRAVITY, FRAME, wind)) break;
   }
+  // 停稳的已经换到细网格上，吹着风的还在动作用的网格上；还原时按布点数认出是哪一张
   return cloth.positions.slice();
 }
 

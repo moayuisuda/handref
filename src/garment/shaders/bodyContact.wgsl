@@ -4,14 +4,11 @@
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> x: array<vec4f>;
 @group(0) @binding(2) var<storage, read> velocity: array<vec4f>;
-@group(0) @binding(3) var<storage, read_write> carried: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> tethers: array<Tether>;
 /** 各点本帧接触的人台部位，空集表示没有接触：细分布面时沿用同一组部位 */
 @group(0) @binding(4) var<storage, read_write> touched: array<PartSet>;
-/** 切平面，每点两份（后一份从 vertexCount 起）：夹在大腿和小腿、上臂和前臂之间的布两侧各有一个接触，别处只用第一份。
- *  外法线与偏移，离人台的距离 = normal·x + w + (1 − t)·normal·sweep，t 为子步在一帧中的位置 */
-@group(0) @binding(5) var<storage, read_write> plane: array<vec4f>;
-/** 那里的人台表面在一帧内的位移，w 为会不会碰到 */
-@group(0) @binding(6) var<storage, read_write> sweep: array<vec4f>;
+/** 每点两份（后一份从 vertexCount 起）：夹在大腿和小腿、上臂和前臂之间的布两侧各有一个接触，别处只用第一份 */
+@group(0) @binding(5) var<storage, read_write> bodies: array<Nearby>;
 
 const START = 0u;
 const END = 1u;
@@ -29,8 +26,8 @@ fn findBody(@builtin(global_invocation_id) id: vec3u) {
   if (i >= params.vertexCount) { return; }
   let p = x[i].xyz;
   touched[i] = PartSet();
-  sweep[i] = vec4f(0.0);
-  sweep[i + params.vertexCount] = vec4f(0.0);
+  bodies[i].sweep = vec4f(0.0);
+  bodies[i + params.vertexCount].sweep = vec4f(0.0);
   if (x[i].w > 0.0) { touchBody(i, p); }
   if (params.floor == 0.0) { lead(i, p); }
 }
@@ -62,8 +59,8 @@ fn touchSide(i: u32, side: u32, p: vec3f, own: PartSet, other: PartSet) {
   let n = bodyNormal(END, start, mask);
   let o = i + side * params.vertexCount;
   touched[i] |= mask;
-  plane[o] = vec4f(n, d - dot(n, start));
-  sweep[o] = vec4f(start - p, 1.0);
+  bodies[o].plane = vec4f(n, d - dot(n, start));
+  bodies[o].sweep = vec4f(start - p, 1.0);
 }
 
 fn moved(mask: PartSet) -> f32 {
@@ -75,11 +72,11 @@ fn moved(mask: PartSet) -> f32 {
 // 人台顶着布走的部分补进 carried：锚点带着走得不够的，沿外法线补足。自碰撞按预计的位移找接触、限制每步能走多远
 // （contactSolve.wgsl）。裙子的锚点在腰上，抬腿时不随腿动，不补的话膝盖推过来时布被限在原地，腿从布里穿过去
 fn lead(i: u32, p: vec3f) {
-  var led = carried[i].xyz * params.substeps;
+  var led = tethers[i].carried.xyz * params.substeps;
   for (var o = i; o < 2u * params.vertexCount; o += params.vertexCount) {
-    if (sweep[o].w > 0.0) { led += plane[o].xyz * max(0.0, dot(sweep[o].xyz - led, plane[o].xyz)); }
+    if (bodies[o].sweep.w > 0.0) { led += bodies[o].plane.xyz * max(0.0, dot(bodies[o].sweep.xyz - led, bodies[o].plane.xyz)); }
   }
-  carried[i] = vec4f(supportLead(p, led) / params.substeps, 0.0);
+  tethers[i].carried = vec4f(supportLead(p, led) / params.substeps, 0.0);
 }
 
 // 地面、凳面会挡住向下运动的布。给附近的布层连续分配预计位移，避免只有贴到凳面的那一层突然上行、其余层仍随骨盆下落

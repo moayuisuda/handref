@@ -12,7 +12,7 @@
 | [posePrior.json](../src/tracking/posePrior.json) | Pose distributions learned from InterHand2.6M and, for the thumb, FreiHAND. [Training procedure](../bench/README.md#pose-prior) |
 | [orderModel.json](../src/tracking/occlusion/orderModel.json) | Finger depth ordering learned from detections and depth annotations in the FreiHAND training split. [Evaluation and training](../bench/occlusion/README.md) |
 
-The [asset plugin](../scripts/trackingAssets.ts) packages the camera model with the JavaScript loader and WebAssembly binary from the installed MediaPipe package. It writes the HandRef license and notices for MediaPipe, Three.js, Geist, Geist Mono, and the WebXR hand model to `dist/licenses/`.
+The [asset plugin](../scripts/trackingAssets.ts) packages the camera model with the JavaScript loader and WebAssembly binary from the installed MediaPipe package. It writes the HandRef license and notices for MediaPipe, Three.js, Geist, Geist Mono, the WebXR hand model, and tinyNeDO to `dist/licenses/`.
 
 ### InterHand2.6M
 
@@ -55,6 +55,10 @@ Lower-body poses draw on the [CMU Motion Capture Database](https://mocap.cs.cmu.
 The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.
 
 The zuoyi bow follows written descriptions of the gesture: [The Paper](https://www.thepaper.cn/newsDetail_forward_26735360) for closed fingers, palms turned inward, rounded arms, and a slight forward lean, and [NTDTV](https://www.ntdtv.com/gb/2019/01/19/a102492659.html) for the right hand on the outside for women. Sources disagree on which hand goes outside; the mannequin follows the women's form.
+
+## Cloth solver network
+
+[tinynedo-v3-w32.f16.bin](../src/garment/nedo/tinynedo-v3-w32.f16.bin) holds the pretrained half-precision weights of Tiny-NeDO v3 from [tinyNeDO](https://github.com/wrong-nebula/tinyNeDO) (Apache-2.0), a compact version of [NeDO](https://zhoujingyu.com/nedo/). The file is unmodified. [network.wgsl](../src/garment/nedo/network.wgsl) evaluates it and [NeuralOptimizer.ts](../src/garment/nedo/NeuralOptimizer.ts) builds its vertex clusters. [License](../scripts/licenses/tinynedo.txt) · [Notice](../scripts/licenses/tinynedo-notice.txt)
 
 ## Trouser patterns
 
